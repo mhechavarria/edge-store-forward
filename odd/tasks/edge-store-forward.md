@@ -94,10 +94,28 @@ touches 2+ non-trivial files).
       approved. Review assess (base 65cce68, committed-only, untracked .atl/
       excluded): medium (pyproject.toml config change), review_due false
       (under_budget), 1275 changed lines in the slice; boundary remains 65cce68.
-- [ ] T5a Accounting and limits: per-class byte caps in Config (validated), the
+- [x] T5a Accounting and limits: per-class byte caps in Config (validated), the
       class_usage running total (enqueue and ack, rebuilt at open, property test),
       128 KB ceiling on the payload at enqueue, mixed-class batches rejected.
       (D9, D11, D12, D15)
+      Route: delegated writer (4 non-trivial files + README). Done 2026-11-26:
+      RED 09563cf (87 passed, 39 xfailed), GREEN e179134 (136 passed), doc
+      amendments 03c8e0b; pushed. Codex: RED 2 passes (mixed batch in an old
+      test, usage rollback on mid-batch failure, oversize-first order, duplicate
+      ack, all class pairs); GREEN 3 passes + 1 targeted (T4-schema migration
+      test; open-time cost noted for T5b README; pass 3 found the unconditional
+      usage rewrite at open = crash loop on a full disk, fixed to verify and
+      repair only if inconsistent; targeted pass showed the fix is proven only
+      against an authorizer, so a genuine SQLITE_FULL test via max_page_count was
+      added and D4/D12 amended: open-survives-full-disk moves to T6). Rejected
+      Codex finding: xfail could hide another NotImplementedError (markers are
+      removed in the GREEN commit). Mutants: ~20 by hand, all killed; the
+      unconditional-rewrite mutant is caught by the authorizer/trace tests, not
+      by the max_page_count test (the rewrite fits in existing pages). Mariano
+      approved each commit. Review assess (base 65cce68, committed-only, .atl/
+      excluded): medium (configuration_change), review_due false (under_budget),
+      2129 changed lines in the slice; boundary remains 65cce68. Note: the native
+      budget reports under_budget well past ~400 lines; not investigated.
 - [ ] T5b Overflow and identity: report batches rejected when they do not fit,
       log eviction of oldest queued logs (all or nothing per batch), logs_dropped
       and log_bytes_dropped, queue_meta with queue_epoch; README D1 fixed to
@@ -384,7 +402,8 @@ Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed la
 
 ## Next step
 
-T1-T4 done and pushed. T5 design decided (D11-D15) and split. T5a RED committed
-(09563cf); T5a GREEN in review (3 Codex passes). Next: commit T5a GREEN, then T5b.
+T1-T4 and T5a done and pushed (last e179134 + 03c8e0b). Next: T5b (overflow and
+identity: report rejection, log eviction, drop counters, queue_epoch, README
+D1 fix and D3/D11-D15 expansion incl. the open-time cost and D4 amendment).
 Before the demo: T18b, theory vs implementation walkthrough with Mariano. Discuss
 the demo UI before T20. IoT Core spike cut-off Sun 2026-11-29 12:00 (spike done).
