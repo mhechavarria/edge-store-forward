@@ -606,9 +606,7 @@ def test_acking_nothing_opens_no_transaction(db_path, clock):
 
 
 # --- T5a: class usage accounting (D12), 128 KB ceiling (D9), single-class
-# batches (D15). RED: `usage()` is a stub (NotImplementedError); the admission
-# checks do not exist yet, so those tests fail on their own assertion.
-# Every usage test calls usage() before touching the class_usage table.
+# batches (D15).
 
 import itertools  # noqa: E402
 import random  # noqa: E402
@@ -616,14 +614,6 @@ import random  # noqa: E402
 from edge_store_forward.adapters.sqlite_queue import PayloadTooLargeError  # noqa: E402
 from edge_store_forward.config import Config  # noqa: E402
 
-_t5a_stub = pytest.mark.xfail(
-    strict=True, raises=NotImplementedError, reason="T5a usage() not implemented"
-)
-_t5a_admission = pytest.mark.xfail(
-    strict=True,
-    raises=(pytest.fail.Exception, AssertionError),
-    reason="T5a admission checks not implemented",
-)
 _ZERO = {MessageClass.ALERT: 0, MessageClass.REPORT: 0, MessageClass.LOG: 0}
 
 
@@ -636,12 +626,10 @@ def _sum_per_class(q):
     return totals
 
 
-@_t5a_stub
 def test_usage_of_an_empty_queue_is_zero_for_every_class(queue):
     assert queue.usage() == _ZERO
 
 
-@_t5a_stub
 def test_usage_counts_payload_bytes_per_class(queue):
     queue.enqueue(MessageClass.ALERT, b"12345")
     queue.enqueue_batch([(MessageClass.REPORT, b"123"), (MessageClass.REPORT, b"4567")])
@@ -654,7 +642,6 @@ def test_usage_counts_payload_bytes_per_class(queue):
     }
 
 
-@_t5a_stub
 def test_ack_decrements_usage_by_the_deleted_payloads(queue):
     a = queue.enqueue(MessageClass.ALERT, b"12345")
     queue.enqueue(MessageClass.ALERT, b"123")
@@ -663,18 +650,16 @@ def test_ack_decrements_usage_by_the_deleted_payloads(queue):
     assert queue.usage()[MessageClass.ALERT] == 3
 
 
-@_t5a_stub
 def test_acking_a_duplicate_seq_decrements_usage_once(queue):
     seq = queue.enqueue(MessageClass.REPORT, b"12345")
     queue.enqueue(MessageClass.REPORT, b"123")
-    assert queue.usage()[MessageClass.REPORT] == 8  # raises first in RED
+    assert queue.usage()[MessageClass.REPORT] == 8
 
     queue.ack([seq, seq])
 
     assert queue.usage()[MessageClass.REPORT] == 3
 
 
-@_t5a_stub
 def test_usage_is_updated_before_the_ack_hook_runs(db_path, clock):
     seen = {}
 
@@ -687,14 +672,13 @@ def test_usage_is_updated_before_the_ack_hook_runs(db_path, clock):
     with SqliteQueue(db_path, clock, ack_hook=hook) as q:
         keep = q.enqueue(MessageClass.LOG, b"keep")
         gone = q.enqueue(MessageClass.LOG, b"12345")
-        assert q.usage()[MessageClass.LOG] == 9  # raises first in RED
+        assert q.usage()[MessageClass.LOG] == 9
 
         q.ack([gone])
 
     assert seen == {"bytes": 4}
 
 
-@_t5a_stub
 def test_a_failing_ack_hook_rolls_usage_back_too(db_path, clock):
     def hook(conn, totals):
         raise _HookBoom
@@ -709,7 +693,6 @@ def test_a_failing_ack_hook_rolls_usage_back_too(db_path, clock):
         assert q.usage()[MessageClass.REPORT] == 5
 
 
-@_t5a_stub
 def test_usage_survives_close_and_reopen(db_path, clock):
     with SqliteQueue(db_path, clock) as q:
         q.enqueue(MessageClass.REPORT, b"123456")
@@ -717,7 +700,6 @@ def test_usage_survives_close_and_reopen(db_path, clock):
         assert reopened.usage()[MessageClass.REPORT] == 6
 
 
-@_t5a_stub
 def test_usage_always_equals_the_sum_of_the_stored_payloads(queue):
     rng = random.Random(20261126)
     live = []
@@ -736,12 +718,11 @@ def test_usage_always_equals_the_sum_of_the_stored_payloads(queue):
         assert queue.usage() == _sum_per_class(queue)
 
 
-@_t5a_stub
 def test_corrupted_usage_is_rebuilt_when_the_queue_is_opened(db_path, clock):
     with SqliteQueue(db_path, clock) as q:
         q.enqueue(MessageClass.ALERT, b"12345")
         q.enqueue(MessageClass.LOG, b"123")
-        assert q.usage()[MessageClass.ALERT] == 5  # raises first in RED
+        assert q.usage()[MessageClass.ALERT] == 5
         q._conn.execute("UPDATE class_usage SET bytes = 999")
     with SqliteQueue(db_path, clock) as reopened:
         assert reopened.usage() == {
@@ -751,7 +732,6 @@ def test_corrupted_usage_is_rebuilt_when_the_queue_is_opened(db_path, clock):
         }
 
 
-@_t5a_stub
 def test_a_missing_usage_row_is_rebuilt_when_the_queue_is_opened(db_path, clock):
     with SqliteQueue(db_path, clock) as q:
         q.enqueue(MessageClass.REPORT, b"1234")
@@ -771,7 +751,6 @@ def test_a_payload_exactly_at_the_ceiling_is_accepted(db_path, clock):
         assert q.get(seq) is not None
 
 
-@_t5a_admission
 def test_a_payload_over_the_ceiling_is_rejected_and_nothing_is_written(db_path, clock):
     config = Config(max_message_bytes=100)
     with SqliteQueue(db_path, clock, config=config) as q:
@@ -781,7 +760,6 @@ def test_a_payload_over_the_ceiling_is_rejected_and_nothing_is_written(db_path, 
         assert q.count_by_class() == _ZERO
 
 
-@_t5a_admission
 @pytest.mark.parametrize("oversize_first", [False, True])
 def test_one_oversize_item_rejects_the_whole_batch(db_path, clock, oversize_first):
     config = Config(max_message_bytes=100)
@@ -795,7 +773,6 @@ def test_one_oversize_item_rejects_the_whole_batch(db_path, clock, oversize_firs
         assert q.count_by_class() == _ZERO
 
 
-@_t5a_admission
 def test_the_default_ceiling_is_128_kb(queue):
     queue.enqueue(MessageClass.REPORT, bytes(128 * 1024))
     with pytest.raises(PayloadTooLargeError):
@@ -808,7 +785,6 @@ def test_payload_too_large_is_a_value_error():
 
 # --- single-class batches (D15)
 
-@_t5a_admission
 @pytest.mark.parametrize(
     "first, second", list(itertools.permutations(MessageClass, 2))
 )
@@ -825,7 +801,6 @@ def test_a_single_class_batch_is_accepted(queue):
     assert len(seqs) == 2
 
 
-@_t5a_stub
 def test_a_mid_batch_failure_leaves_messages_and_usage_unchanged(queue):
     class FailsOnSecondRow:
         def __init__(self, inner):
@@ -848,7 +823,7 @@ def test_a_mid_batch_failure_leaves_messages_and_usage_unchanged(queue):
             return self.inner.boottime_ns()
 
     queue.enqueue(MessageClass.LOG, b"before")  # wall_time call 1
-    usage_before = queue.usage()  # raises NotImplementedError first in RED
+    usage_before = queue.usage()
     counts_before = queue.count_by_class()
     queue._clock = FailsOnSecondRow(queue._clock)
     queue._clock.calls = 1
@@ -858,3 +833,273 @@ def test_a_mid_batch_failure_leaves_messages_and_usage_unchanged(queue):
 
     assert queue.count_by_class() == counts_before
     assert queue.usage() == usage_before
+
+
+def test_a_mixed_batch_is_rejected_wherever_the_odd_item_sits(queue):
+    items = [
+        (MessageClass.REPORT, b"1"),
+        (MessageClass.REPORT, b"2"),
+        (MessageClass.LOG, b"3"),
+    ]
+
+    with pytest.raises(ValueError):
+        queue.enqueue_batch(items)
+
+    assert queue.count_by_class() == _ZERO
+
+
+class _FailsOnUsageUpdate:
+    """Connection proxy whose class_usage UPDATE fails, as a full disk could."""
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    def execute(self, sql, *args):
+        if sql.lstrip().upper().startswith("UPDATE CLASS_USAGE"):
+            raise sqlite3.OperationalError("database or disk is full")
+        return self._conn.execute(sql, *args)
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+def test_a_failed_usage_update_during_enqueue_commits_no_message(queue):
+    real = queue._conn
+    queue._conn = _FailsOnUsageUpdate(real)
+
+    with pytest.raises(sqlite3.OperationalError):
+        queue.enqueue(MessageClass.REPORT, b"12345")
+
+    queue._conn = real
+    assert queue.count_by_class() == _ZERO
+    assert queue.usage() == _ZERO
+    assert not real.in_transaction
+
+
+def test_a_failed_usage_update_during_ack_deletes_nothing(queue):
+    seq = queue.enqueue(MessageClass.REPORT, b"12345")
+    real = queue._conn
+    queue._conn = _FailsOnUsageUpdate(real)
+
+    with pytest.raises(sqlite3.OperationalError):
+        queue.ack([seq])
+
+    queue._conn = real
+    assert queue.get(seq) is not None
+    assert queue.usage()[MessageClass.REPORT] == 5
+    assert not real.in_transaction
+
+
+_T4_ERA_SCHEMA = """
+CREATE TABLE messages (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_class INTEGER NOT NULL,
+    payload BLOB NOT NULL,
+    created_at REAL NOT NULL,
+    clock_synced INTEGER NOT NULL,
+    boot_id TEXT NOT NULL,
+    boottime_ns INTEGER NOT NULL
+);
+CREATE INDEX idx_messages_class_seq ON messages (message_class, seq);
+"""
+
+
+def test_a_database_from_before_class_usage_is_upgraded_when_opened(db_path, clock):
+    # Schema exactly as at commit 1890891: no class_usage table.
+    conn = sqlite3.connect(db_path)
+    conn.executescript(_T4_ERA_SCHEMA)
+    rows = [
+        (MessageClass.ALERT, b"12345"),
+        (MessageClass.REPORT, b"123"),
+        (MessageClass.REPORT, b"4567"),
+        (MessageClass.LOG, b"12"),
+    ]
+    for message_class, payload in rows:
+        conn.execute(
+            "INSERT INTO messages (message_class, payload, created_at, clock_synced, "
+            "boot_id, boottime_ns) VALUES (?, ?, 1.0, 1, 'old-boot', 1)",
+            (int(message_class), payload),
+        )
+    conn.commit()
+    conn.close()
+
+    with SqliteQueue(db_path, clock) as q:
+        assert q.usage() == {
+            MessageClass.ALERT: 5,
+            MessageClass.REPORT: 7,
+            MessageClass.LOG: 2,
+        }
+
+        new = q.enqueue(MessageClass.LOG, b"123")
+        assert q.usage()[MessageClass.LOG] == 5
+
+        assert q.ack([new, 1]) == 2
+        assert q.usage() == {
+            MessageClass.ALERT: 0,
+            MessageClass.REPORT: 7,
+            MessageClass.LOG: 2,
+        }
+
+
+# --- D4: opening a healthy database must not write (a full disk must not
+# turn every restart into a crash loop).
+#
+# Fault injection: a SQLite authorizer on the queue's own connection denies
+# every statement that writes. It works at the engine level, so it also covers
+# statements run inside executescript and PRAGMAs, which a Python-level
+# connection proxy cannot see. The cost: the error is "not authorized" (a
+# sqlite3.DatabaseError), not the "disk is full" OperationalError.
+
+_WRITE_ACTIONS = {
+    sqlite3.SQLITE_INSERT,
+    sqlite3.SQLITE_UPDATE,
+    sqlite3.SQLITE_DELETE,
+    sqlite3.SQLITE_CREATE_TABLE,
+    sqlite3.SQLITE_CREATE_INDEX,
+    sqlite3.SQLITE_DROP_TABLE,
+    sqlite3.SQLITE_DROP_INDEX,
+    sqlite3.SQLITE_ALTER_TABLE,
+}
+
+
+def _deny_writes(action, *_args):
+    return sqlite3.SQLITE_DENY if action in _WRITE_ACTIONS else sqlite3.SQLITE_OK
+
+
+@pytest.fixture
+def instrument_connect(monkeypatch):
+    """Patch sqlite3.connect so the next opens get a hook installed before
+    any statement runs. Returns a setter: `set(authorizer=..., trace=...)`."""
+    real_connect = sqlite3.connect
+    state = {"authorizer": None, "trace": None}
+
+    def connect(*args, **kwargs):
+        conn = real_connect(*args, **kwargs)
+        if state["authorizer"] is not None:
+            conn.set_authorizer(state["authorizer"])
+        if state["trace"] is not None:
+            conn.set_trace_callback(state["trace"])
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+
+    def set_hooks(authorizer=None, trace=None):
+        state["authorizer"] = authorizer
+        state["trace"] = trace
+
+    return set_hooks
+
+
+def _healthy_db(db_path, clock):
+    with SqliteQueue(db_path, clock) as q:
+        q.enqueue(MessageClass.ALERT, b"12345")
+        q.enqueue_batch([(MessageClass.LOG, b"12"), (MessageClass.LOG, b"345")])
+
+
+def test_a_healthy_database_opens_when_every_write_fails(
+    db_path, clock, instrument_connect
+):
+    _healthy_db(db_path, clock)
+    instrument_connect(authorizer=_deny_writes)
+
+    with SqliteQueue(db_path, clock) as q:
+        assert q.usage() == {
+            MessageClass.ALERT: 5,
+            MessageClass.REPORT: 0,
+            MessageClass.LOG: 5,
+        }
+
+
+def test_the_fault_injection_really_blocks_writes(db_path, clock, instrument_connect):
+    # Guards test 1: with writes denied, a write must fail, so a pass above
+    # means the open path wrote nothing rather than the injection being inert.
+    _healthy_db(db_path, clock)
+    instrument_connect(authorizer=_deny_writes)
+
+    with SqliteQueue(db_path, clock) as q:
+        with pytest.raises(sqlite3.DatabaseError):
+            q.enqueue(MessageClass.LOG, b"x")
+
+
+def test_reopening_a_healthy_database_issues_no_write_statement(
+    db_path, clock, instrument_connect
+):
+    _healthy_db(db_path, clock)
+    statements = []
+    instrument_connect(trace=statements.append)
+
+    with SqliteQueue(db_path, clock):
+        pass
+
+    writes = [
+        s
+        for s in statements
+        if s.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE", "BEGIN IMMEDIATE"))
+    ]
+    assert writes == []
+
+
+def test_drift_that_needs_repair_fails_explicitly_when_writes_fail(
+    db_path, clock, instrument_connect
+):
+    with SqliteQueue(db_path, clock) as q:
+        q.enqueue(MessageClass.REPORT, b"1234")
+        q._conn.execute("UPDATE class_usage SET bytes = 999")
+    instrument_connect(authorizer=_deny_writes)
+
+    with pytest.raises(sqlite3.DatabaseError):
+        SqliteQueue(db_path, clock)
+
+
+def _cap_pages_at_current_size(monkeypatch, db_path):
+    """Make SQLite itself raise SQLITE_FULL on any growth of the database."""
+    probe = sqlite3.connect(db_path)
+    pages = probe.execute("PRAGMA page_count").fetchone()[0]
+    probe.close()
+    real_connect = sqlite3.connect
+
+    def connect(*args, **kwargs):
+        conn = real_connect(*args, **kwargs)
+        conn.execute(f"PRAGMA max_page_count = {pages}")
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+
+
+def test_a_healthy_database_opens_under_a_real_sqlite_full(db_path, clock, monkeypatch):
+    """The page limit is real SQLITE_FULL raised by SQLite, not an injected fault.
+
+    Limitation: `max_page_count` caps the main database file only. It does not
+    cover creating the -wal and -shm files, so this does not prove that open
+    survives a full filesystem. That case is T6 (an open failure becomes
+    retryable with backoff in the supervisor).
+    """
+    _healthy_db(db_path, clock)
+    _cap_pages_at_current_size(monkeypatch, db_path)
+
+    with SqliteQueue(db_path, clock) as q:
+        assert q.usage() == {
+            MessageClass.ALERT: 5,
+            MessageClass.REPORT: 0,
+            MessageClass.LOG: 5,
+        }
+        # Guard: the limit is live, so growth on this same connection fails.
+        with pytest.raises(sqlite3.OperationalError, match="full"):
+            q.enqueue(MessageClass.LOG, bytes(20_000))
+
+
+def test_usage_repair_under_a_real_sqlite_full_rewrites_in_place(
+    db_path, clock, monkeypatch
+):
+    """Drift variant. The repair rewrites three tiny rows and needs no new
+    page, so it succeeds even when the database cannot grow. (Same limitation
+    as above: only the main file is capped.)"""
+    with SqliteQueue(db_path, clock) as q:
+        q.enqueue(MessageClass.REPORT, b"1234")
+        q._conn.execute("UPDATE class_usage SET bytes = 999")
+    _cap_pages_at_current_size(monkeypatch, db_path)
+
+    with SqliteQueue(db_path, clock) as q:
+        assert q.usage()[MessageClass.REPORT] == 4
+        with pytest.raises(sqlite3.OperationalError, match="full"):
+            q.enqueue(MessageClass.LOG, bytes(20_000))

@@ -68,15 +68,10 @@ def test_config_error_is_a_value_error():
     assert issubclass(ConfigError, ValueError)
 
 
-# --- T5a: per-class byte caps (D11). Validation is a stub, so the rejection
-# tests are RED: strict xfail on the failed pytest.raises (Failed/AssertionError),
-# never on a TypeError or an unrelated error.
+# --- T5a: per-class byte caps (D11).
 
 from edge_store_forward.config import MB  # noqa: E402
 
-_t5a_red = pytest.mark.xfail(
-    strict=True, raises=(pytest.fail.Exception, AssertionError), reason="T5a validation"
-)
 _CAPS = ["alert_cap_bytes", "report_cap_bytes", "log_cap_bytes"]
 
 
@@ -94,7 +89,6 @@ def test_a_cap_equal_to_max_message_bytes_is_accepted(field):
     assert getattr(Config(**{field: AWS_MAX_PAYLOAD_BYTES}), field) == AWS_MAX_PAYLOAD_BYTES
 
 
-@_t5a_red
 @pytest.mark.parametrize("field", _CAPS)
 @pytest.mark.parametrize("value", [0, -1])
 def test_non_positive_caps_are_rejected(field, value):
@@ -102,7 +96,6 @@ def test_non_positive_caps_are_rejected(field, value):
         Config(**{field: value})
 
 
-@_t5a_red
 @pytest.mark.parametrize("field", _CAPS)
 @pytest.mark.parametrize("value", ["1024", 1024.0, True])
 def test_non_integer_caps_are_rejected(field, value):
@@ -110,7 +103,6 @@ def test_non_integer_caps_are_rejected(field, value):
         Config(**{field: value})
 
 
-@_t5a_red
 @pytest.mark.parametrize("field", _CAPS)
 def test_a_cap_below_max_message_bytes_is_rejected(field):
     # Such a cap could never admit a maximum-size message.

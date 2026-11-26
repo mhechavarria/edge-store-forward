@@ -32,7 +32,13 @@ CREATE TABLE IF NOT EXISTS messages (
     boottime_ns INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_class_seq ON messages (message_class, seq);
+CREATE TABLE IF NOT EXISTS class_usage (
+    message_class INTEGER PRIMARY KEY,
+    bytes INTEGER NOT NULL
+);
 """
+
+_SCHEMA_OBJECTS = {"messages", "idx_messages_class_seq", "class_usage"}
 
 _INSERT = (
     "INSERT INTO messages "
@@ -86,7 +92,74 @@ class SqliteQueue:
         self._conn.execute("PRAGMA synchronous=FULL")
         if self._conn.execute("PRAGMA synchronous").fetchone()[0] != 2:
             raise RuntimeError("could not set synchronous=FULL")
-        self._conn.executescript(_SCHEMA)
+        # Only create what is missing: a healthy database is opened with reads
+        # only (D4), and executescript would also issue an implicit COMMIT.
+        present = {
+            name for (name,) in self._conn.execute("SELECT name FROM sqlite_master")
+        }
+        if not _SCHEMA_OBJECTS <= present:
+            self._conn.executescript(_SCHEMA)
+        self._verify_usage()
+
+    def _verify_usage(self) -> None:
+        """Check class_usage against the stored payloads; repair only if needed.
+
+        A healthy database is opened with reads only, so a full disk cannot
+        turn every restart into a crash loop (D4). The repair, when the rows
+        are missing or differ (D12 self-heal), runs in its own BEGIN IMMEDIATE
+        transaction; if it fails the error propagates, never a silent
+        fallback (the full-disk-and-drifted case is T6's).
+        """
+        if self._read_usage_state() is None:
+            return
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            # Recompute under the write lock: the verified snapshot is stale.
+            actual = self._actual_usage()
+            self._conn.execute("DELETE FROM class_usage")
+            for message_class, total in actual.items():
+                self._conn.execute(
+                    "INSERT INTO class_usage (message_class, bytes) VALUES (?, ?)",
+                    (int(message_class), total),
+                )
+            self._conn.execute("COMMIT")
+        except BaseException:
+            self._rollback_if_open()
+            raise
+
+    def _read_usage_state(self) -> dict[MessageClass, int] | None:
+        """Return the correct usage if class_usage is inconsistent, else None.
+
+        One deferred read transaction, so both queries see the same snapshot
+        and no write lock is taken.
+        """
+        self._conn.execute("BEGIN")
+        try:
+            actual = self._actual_usage()
+            stored = dict(
+                self._conn.execute("SELECT message_class, bytes FROM class_usage")
+            )
+            self._conn.execute("COMMIT")
+        except BaseException:
+            self._rollback_if_open()
+            raise
+        consistent = stored == {int(c): n for c, n in actual.items()}
+        return None if consistent else actual
+
+    def _actual_usage(self) -> dict[MessageClass, int]:
+        actual = {message_class: 0 for message_class in MessageClass}
+        for value, total in self._conn.execute(
+            "SELECT message_class, SUM(LENGTH(payload)) FROM messages "
+            "GROUP BY message_class"
+        ):
+            actual[MessageClass(value)] = total
+        return actual
+
+    def _add_usage(self, message_class: MessageClass, delta: int) -> None:
+        self._conn.execute(
+            "UPDATE class_usage SET bytes = bytes + ? WHERE message_class = ?",
+            (delta, int(message_class)),
+        )
 
     def enqueue(self, message_class: MessageClass, payload: bytes) -> int:
         """Persist one message in its own transaction and return its seq."""
@@ -106,6 +179,16 @@ class SqliteQueue:
             _validate(message_class, payload)
         if not items:
             return []
+        # All admission checks run before BEGIN, so a rejected batch writes nothing.
+        first_class = items[0][0]
+        for message_class, payload in items:
+            if message_class != first_class:
+                raise ValueError("a batch must contain a single message class")
+            if len(payload) > self._config.max_message_bytes:
+                raise PayloadTooLargeError(
+                    f"payload of {len(payload)} bytes exceeds "
+                    f"max_message_bytes ({self._config.max_message_bytes})"
+                )
         seqs: list[int] = []
         self._conn.execute("BEGIN IMMEDIATE")
         try:
@@ -122,6 +205,7 @@ class SqliteQueue:
                     ),
                 )
                 seqs.append(cursor.lastrowid)
+            self._add_usage(first_class, sum(len(payload) for _, payload in items))
             # COMMIT inside the try: it can fail too (disk full, busy), and a
             # failed COMMIT may leave the transaction open, which would block
             # every later BEGIN on this connection.
@@ -203,6 +287,9 @@ class SqliteQueue:
                 entry[0] += 1
                 entry[1] += row[1]
                 deleted += 1
+            # Usage first, then the hook: the hook sees the final counters.
+            for message_class, (_, size) in totals.items():
+                self._add_usage(message_class, -size)
             if deleted and self._ack_hook is not None:
                 self._ack_hook(
                     self._conn,
@@ -229,10 +316,16 @@ class SqliteQueue:
 
         Backed by the `class_usage(message_class INTEGER PRIMARY KEY, bytes
         INTEGER NOT NULL)` table: updated inside the same transaction as
-        enqueue_batch and ack (before the ack hook runs), and rebuilt from
-        SUM(LENGTH(payload)) when the queue is opened, so drift self-heals.
+        enqueue_batch and ack (before the ack hook runs), and verified against
+        SUM(LENGTH(payload)) when the queue is opened: repaired only if
+        inconsistent, so drift self-heals and a healthy open writes nothing.
         """
-        raise NotImplementedError
+        usage = {message_class: 0 for message_class in MessageClass}
+        for value, total in self._conn.execute(
+            "SELECT message_class, bytes FROM class_usage"
+        ):
+            usage[MessageClass(value)] = total
+        return usage
 
     def count_by_class(self) -> dict[MessageClass, int]:
         counts = {message_class: 0 for message_class in MessageClass}

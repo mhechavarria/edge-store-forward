@@ -32,7 +32,7 @@ that implements it lands. Index:
 | D6 | SQLite in WAL mode with `synchronous=FULL`; writes are batched to bound fsyncs. |
 | D7 | Strict priority with an every-N rule so logs are never starved. |
 | D8 | Durations use the monotonic clock; the wall clock is only for dates; order comes from a sequence number. |
-| D9 | AWS IoT Core quotas bound the configuration: 128 KB payload, publish rate, in-flight window. Runtime enforcement lands in later tasks. |
+| D9 | AWS IoT Core quotas bound the configuration: 128 KB payload, publish rate, in-flight window. The payload ceiling is enforced at enqueue; rate and in-flight limits land in later tasks. |
 | D10 | Compression is out of scope. |
 
 ### D1: the delivery boundary is the PUBACK
@@ -86,8 +86,9 @@ What the code provides today: `enqueue_batch` writes a batch in one
 transaction, and `ack` deletes a batch in one transaction. The policy that
 uses them (logs and reports enqueued in batches, an alert written alone and
 immediately with its own fsync) belongs to the callers and lands in later
-tasks; `enqueue` and `enqueue_batch` do not enforce it per class. No claim
-about disk wear is made without a measurement.
+tasks; `enqueue_batch` only enforces that a batch holds a single class (a
+mixed batch raises `ValueError` and writes nothing). No claim about disk wear
+is made without a measurement.
 
 Rejected: `synchronous=NORMAL`, for the durability reason above.
 
@@ -108,11 +109,17 @@ built and raises `ConfigError` otherwise. What is enforced:
 - `publish_rate_per_s`: 1 to 100 (the per-connection publish limit); default
   90, below the quota because it counts inbound and outbound together.
 - `starvation_every_n`: at least 1; no upper bound.
+- `alert_cap_bytes`, `report_cap_bytes`, `log_cap_bytes`: positive, and not
+  below `max_message_bytes` (a smaller cap could never admit a maximum-size
+  message). These are validated but not enforced yet.
 - All values must be integers; booleans are rejected.
 
-This is configuration validation only. Nothing checks a payload at enqueue,
-limits the publish rate or caps the in-flight window at runtime yet; those
-arrive with the admission, rate limiter and forwarder tasks. Whether the broker
+At runtime, the payload ceiling is enforced at enqueue: `SqliteQueue` raises
+`PayloadTooLargeError` for a payload above `max_message_bytes` and rejects the
+whole batch, writing nothing (`test_a_payload_over_the_ceiling_is_rejected_and_nothing_is_written`,
+`test_one_oversize_item_rejects_the_whole_batch`). Nothing limits the publish
+rate or caps the in-flight window yet (rate limiter and forwarder tasks), and
+the per-class byte caps are not enforced yet (overflow task). Whether the broker
 still sends a PUBACK for a publish it discards for rate is undocumented, so
 staying under the quota is the defense.
 
@@ -120,4 +127,5 @@ Not controlled on purpose: the 512 KB/s per-connection throughput quota. A SIM
 link is far slower than that, so a limiter for it would never engage.
 
 Tests: `tests/test_config.py` (`test_out_of_range_values_are_rejected`,
-`test_boundary_values_are_accepted`, `test_non_integer_values_are_rejected`).
+`test_boundary_values_are_accepted`, `test_non_integer_values_are_rejected`,
+`test_a_cap_below_max_message_bytes_is_rejected`).

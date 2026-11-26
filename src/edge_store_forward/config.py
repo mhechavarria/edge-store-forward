@@ -34,7 +34,12 @@ _BOUNDS: dict[str, tuple[int, int | None]] = {
     "inflight_window": (1, AWS_MAX_INFLIGHT),
     "publish_rate_per_s": (1, AWS_MAX_PUBLISH_RATE_PER_S),
     "starvation_every_n": (1, None),
+    "alert_cap_bytes": (1, None),
+    "report_cap_bytes": (1, None),
+    "log_cap_bytes": (1, None),
 }
+
+_CAP_FIELDS = ("alert_cap_bytes", "report_cap_bytes", "log_cap_bytes")
 
 MB = 1024 * 1024
 """One megabyte is 1024 * 1024 bytes everywhere in this project."""
@@ -64,10 +69,16 @@ class Config:
     """Cap on queued log payload bytes (D11)."""
 
     def __post_init__(self) -> None:
-        # RED stub (T5a): the three cap fields are not validated yet.
         for field in fields(self):
-            if field.name in _BOUNDS:
-                _check_bounds(field.name, getattr(self, field.name))
+            _check_bounds(field.name, getattr(self, field.name))
+        # A cap below one maximum-size message could never admit that message.
+        for name in _CAP_FIELDS:
+            value = getattr(self, name)
+            if value < self.max_message_bytes:
+                raise ConfigError(
+                    f"{name} must be >= max_message_bytes "
+                    f"({self.max_message_bytes}), got {value}"
+                )
 
 
 def _check_bounds(name: str, value: object) -> None:
