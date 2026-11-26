@@ -290,3 +290,320 @@ def test_closing_twice_is_harmless(db_path, clock):
     q = SqliteQueue(db_path, clock)
     q.close()
     q.close()
+
+
+# --- T4: selection and atomic batch ack (RED: stubs raise NotImplementedError).
+# raises= keeps strict xfail from hiding a TypeError caused by a wrong signature.
+
+from edge_store_forward.adapters.sqlite_queue import AckTotals  # noqa: E402
+
+_t4_red = pytest.mark.xfail(
+    strict=True, raises=NotImplementedError, reason="T4 not implemented yet"
+)
+
+
+class _HookBoom(Exception):
+    """Distinct from RuntimeError: NotImplementedError is a RuntimeError."""
+
+
+def _seed_mixed(queue):
+    """Enqueue out of priority order; return seqs by name."""
+    return {
+        "log1": queue.enqueue(MessageClass.LOG, b"l1"),
+        "rep1": queue.enqueue(MessageClass.REPORT, b"r1"),
+        "alert1": queue.enqueue(MessageClass.ALERT, b"a1"),
+        "log2": queue.enqueue(MessageClass.LOG, b"l2"),
+        "alert2": queue.enqueue(MessageClass.ALERT, b"a2"),
+        "rep2": queue.enqueue(MessageClass.REPORT, b"r2"),
+    }
+
+
+@_t4_red
+def test_select_orders_by_class_then_seq(queue):
+    s = _seed_mixed(queue)
+
+    batch = queue.select_batch(10)
+
+    assert [m.seq for m in batch] == [
+        s["alert1"], s["alert2"], s["rep1"], s["rep2"], s["log1"], s["log2"],
+    ]
+
+
+@_t4_red
+def test_select_returns_full_stored_messages(queue):
+    seq = queue.enqueue(MessageClass.REPORT, b"payload")
+
+    assert queue.select_batch(1) == [queue.get(seq)]
+
+
+@_t4_red
+def test_select_honors_the_batch_limit_in_priority_order(queue):
+    s = _seed_mixed(queue)
+
+    batch = queue.select_batch(3)
+
+    assert [m.seq for m in batch] == [s["alert1"], s["alert2"], s["rep1"]]
+
+
+@_t4_red
+def test_select_limit_larger_than_the_queue_returns_everything(queue):
+    _seed_mixed(queue)
+
+    assert len(queue.select_batch(1000)) == 6
+
+
+@_t4_red
+def test_select_on_an_empty_queue_returns_an_empty_list(queue):
+    assert queue.select_batch(5) == []
+
+
+@_t4_red
+def test_select_does_not_delete_and_is_repeatable(queue):
+    _seed_mixed(queue)
+
+    first = queue.select_batch(4)
+    second = queue.select_batch(4)
+
+    assert first == second
+    assert sum(queue.count_by_class().values()) == 6
+
+
+@_t4_red
+@pytest.mark.parametrize("bad_limit", [0, -1])
+def test_select_rejects_a_limit_below_one(queue, bad_limit):
+    with pytest.raises(ValueError):
+        queue.select_batch(bad_limit)
+
+
+@_t4_red
+def test_ack_removes_exactly_the_given_seqs(queue):
+    s = _seed_mixed(queue)
+
+    deleted = queue.ack([s["alert1"], s["log2"], s["rep1"]])
+
+    assert deleted == 3
+    for gone in ("alert1", "log2", "rep1"):
+        assert queue.get(s[gone]) is None
+    for kept in ("alert2", "rep2", "log1"):
+        assert queue.get(s[kept]) is not None
+
+
+@_t4_red
+def test_acked_messages_are_no_longer_selected(queue):
+    s = _seed_mixed(queue)
+
+    queue.ack([s["alert1"]])
+
+    assert s["alert1"] not in [m.seq for m in queue.select_batch(10)]
+
+
+@_t4_red
+def test_ack_of_unknown_and_already_deleted_seqs_is_a_no_op(queue):
+    s = _seed_mixed(queue)
+    assert queue.ack([s["alert1"]]) == 1
+
+    assert queue.ack([s["alert1"], 99_999]) == 0
+    assert sum(queue.count_by_class().values()) == 5
+
+
+@_t4_red
+def test_ack_mixing_known_and_unknown_seqs_deletes_the_known_ones(queue):
+    s = _seed_mixed(queue)
+
+    assert queue.ack([s["log1"], 99_999]) == 1
+    assert queue.get(s["log1"]) is None
+
+
+@_t4_red
+def test_ack_counts_duplicate_seqs_once(queue):
+    s = _seed_mixed(queue)
+
+    assert queue.ack([s["log1"], s["log1"]]) == 1
+
+
+@_t4_red
+def test_ack_of_nothing_returns_zero(queue):
+    _seed_mixed(queue)
+
+    assert queue.ack([]) == 0
+    assert sum(queue.count_by_class().values()) == 6
+
+
+@_t4_red
+def test_ack_survives_close_and_reopen(db_path, clock):
+    with SqliteQueue(db_path, clock) as q:
+        s = _seed_mixed(q)
+        q.ack([s["alert1"], s["rep2"]])
+
+    with SqliteQueue(db_path, clock) as reopened:
+        assert reopened.get(s["alert1"]) is None
+        assert reopened.get(s["rep2"]) is None
+        assert reopened.count_by_class() == {
+            MessageClass.ALERT: 1,
+            MessageClass.REPORT: 1,
+            MessageClass.LOG: 2,
+        }
+
+
+@_t4_red
+def test_hook_receives_per_class_totals_of_the_deleted_rows(db_path, clock):
+    seen = []
+    with SqliteQueue(db_path, clock, ack_hook=lambda conn, t: seen.append(dict(t))) as q:
+        a = q.enqueue(MessageClass.ALERT, b"12345")
+        r1 = q.enqueue(MessageClass.REPORT, b"123")
+        r2 = q.enqueue(MessageClass.REPORT, b"1234567")
+        q.enqueue(MessageClass.LOG, b"not acked")
+
+        q.ack([a, r1, r2, 99_999])
+
+    assert seen == [
+        {
+            MessageClass.ALERT: AckTotals(count=1, payload_bytes=5),
+            MessageClass.REPORT: AckTotals(count=2, payload_bytes=10),
+        }
+    ]
+
+
+@_t4_red
+def test_hook_is_not_called_when_nothing_was_deleted(db_path, clock):
+    calls = []
+    with SqliteQueue(db_path, clock, ack_hook=lambda conn, t: calls.append(t)) as q:
+        q.enqueue(MessageClass.LOG, b"x")
+
+        q.ack([99_999])
+        q.ack([])
+
+    assert calls == []
+
+
+@_t4_red
+def test_hook_runs_inside_the_transaction_after_the_delete(db_path, clock):
+    observed = {}
+
+    def hook(conn, totals):
+        observed["in_transaction"] = conn.in_transaction
+        observed["rows_left"] = conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+
+    with SqliteQueue(db_path, clock, ack_hook=hook) as q:
+        a = q.enqueue(MessageClass.ALERT, b"a")
+        q.enqueue(MessageClass.LOG, b"l")
+
+        q.ack([a])
+
+    assert observed == {"in_transaction": True, "rows_left": 1}
+
+
+@_t4_red
+def test_hook_writes_commit_together_with_the_delete(db_path, clock):
+    def hook(conn, totals):
+        conn.execute("UPDATE budget SET used = used + ?", (totals[MessageClass.LOG].payload_bytes,))
+
+    with SqliteQueue(db_path, clock, ack_hook=hook) as q:
+        q._conn.execute("CREATE TABLE budget (used INTEGER NOT NULL)")
+        q._conn.execute("INSERT INTO budget VALUES (0)")
+        seq = q.enqueue(MessageClass.LOG, b"abcd")
+
+        q.ack([seq])
+
+        assert q._conn.execute("SELECT used FROM budget").fetchone()[0] == 4
+        assert q.get(seq) is None
+
+
+@_t4_red
+def test_a_failing_hook_rolls_back_the_delete_and_its_own_writes(db_path, clock):
+    def hook(conn, totals):
+        conn.execute("UPDATE budget SET used = used + 100")
+        raise _HookBoom("budget write failed")
+
+    with SqliteQueue(db_path, clock, ack_hook=hook) as q:
+        q._conn.execute("CREATE TABLE budget (used INTEGER NOT NULL)")
+        q._conn.execute("INSERT INTO budget VALUES (0)")
+        a = q.enqueue(MessageClass.ALERT, b"a")
+        log = q.enqueue(MessageClass.LOG, b"l")
+
+        with pytest.raises(_HookBoom):
+            q.ack([a, log])
+
+        assert q.get(a) is not None
+        assert q.get(log) is not None
+        assert q._conn.execute("SELECT used FROM budget").fetchone()[0] == 0
+        assert not q._conn.in_transaction
+
+
+@_t4_red
+def test_a_failed_commit_during_ack_deletes_nothing_and_leaves_no_open_transaction(queue):
+    seq = queue.enqueue(MessageClass.ALERT, b"a")
+    real = queue._conn
+    queue._conn = _CommitFailsOnce(real)
+
+    with pytest.raises(sqlite3.OperationalError):
+        queue.ack([seq])
+
+    assert not real.in_transaction
+    assert queue.ack([seq]) == 1  # the connection is usable and the row survived
+
+
+@_t4_red
+def test_select_can_filter_to_logs_under_a_report_backlog(queue):
+    for i in range(5):
+        queue.enqueue(MessageClass.REPORT, b"r%d" % i)
+    queue.enqueue(MessageClass.ALERT, b"a")
+    oldest_log = queue.enqueue(MessageClass.LOG, b"l1")
+    queue.enqueue(MessageClass.LOG, b"l2")
+
+    batch = queue.select_batch(1, classes={MessageClass.LOG})
+
+    assert [m.seq for m in batch] == [oldest_log]
+
+
+@_t4_red
+def test_select_class_subset_keeps_priority_then_seq_order(queue):
+    s = _seed_mixed(queue)
+
+    batch = queue.select_batch(10, classes={MessageClass.LOG, MessageClass.REPORT})
+
+    assert [m.seq for m in batch] == [s["rep1"], s["rep2"], s["log1"], s["log2"]]
+
+
+@_t4_red
+def test_select_with_a_class_filter_does_not_delete(queue):
+    _seed_mixed(queue)
+
+    queue.select_batch(10, classes=[MessageClass.LOG])
+
+    assert sum(queue.count_by_class().values()) == 6
+
+
+@_t4_red
+def test_select_with_a_filter_matching_nothing_returns_empty(queue):
+    queue.enqueue(MessageClass.ALERT, b"a")
+
+    assert queue.select_batch(5, classes={MessageClass.LOG}) == []
+
+
+@_t4_red
+@pytest.mark.parametrize("empty", [set(), [], ()])
+def test_select_rejects_an_empty_class_filter(queue, empty):
+    with pytest.raises(ValueError):
+        queue.select_batch(5, classes=empty)
+
+
+@_t4_red
+def test_ack_accepts_a_one_shot_generator(db_path, clock):
+    seen = []
+    with SqliteQueue(db_path, clock, ack_hook=lambda conn, t: seen.append(dict(t))) as q:
+        a = q.enqueue(MessageClass.ALERT, b"abc")
+        r = q.enqueue(MessageClass.REPORT, b"12")
+        keep = q.enqueue(MessageClass.LOG, b"keep")
+
+        deleted = q.ack(s for s in [a, 99_999, r, a])
+
+        assert deleted == 2
+        assert q.get(a) is None and q.get(r) is None
+        assert q.get(keep) is not None
+    assert seen == [
+        {
+            MessageClass.ALERT: AckTotals(count=1, payload_bytes=3),
+            MessageClass.REPORT: AckTotals(count=1, payload_bytes=2),
+        }
+    ]

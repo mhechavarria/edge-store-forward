@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import os
 import sqlite3
-from typing import Sequence
+from dataclasses import dataclass
+from typing import Callable, Collection, Iterable, Mapping, Sequence
 
 from edge_store_forward.domain.message import MessageClass, StoredMessage
 from edge_store_forward.ports.clock import DeviceClock
@@ -39,9 +40,30 @@ _INSERT = (
 )
 
 
+@dataclass(frozen=True)
+class AckTotals:
+    """What one ack removed for one class: row count and payload bytes."""
+
+    count: int
+    payload_bytes: int
+
+
+# Called inside the ack transaction, after the rows are deleted and before
+# COMMIT, with the same connection and the totals of the rows actually deleted
+# (classes with no deleted rows are absent). Whatever the hook writes commits
+# or rolls back together with the delete (D2); if it raises, nothing is acked.
+AckHook = Callable[[sqlite3.Connection, Mapping[MessageClass, AckTotals]], None]
+
+
 class SqliteQueue:
-    def __init__(self, path: str | os.PathLike, clock: DeviceClock) -> None:
+    def __init__(
+        self,
+        path: str | os.PathLike,
+        clock: DeviceClock,
+        ack_hook: AckHook | None = None,
+    ) -> None:
         self._clock = clock
+        self._ack_hook = ack_hook
         # isolation_level=None: autocommit, so transactions are explicit below.
         self._conn = sqlite3.connect(os.fspath(path), isolation_level=None)
         try:
@@ -105,6 +127,34 @@ class SqliteQueue:
         except sqlite3.Error:
             # Keep the original exception; this one would only hide it.
             pass
+
+    def select_batch(
+        self, limit: int, classes: Collection[MessageClass] | None = None
+    ) -> list[StoredMessage]:
+        """Return up to `limit` pending messages without deleting them.
+
+        `classes=None` selects across all classes in strict priority (alert,
+        report, log), then seq ascending. A non-empty collection restricts
+        selection to those classes, still ordered priority then seq; an empty
+        one is a ValueError. `limit` must be >= 1 (ValueError otherwise).
+
+        The every-N starvation rule (D7, T7) lives in the scheduler above this
+        method: after N report sends it calls `select_batch(1, {LOG})` to get
+        the oldest waiting log even under a sustained report backlog.
+        """
+        raise NotImplementedError
+
+    def ack(self, seqs: Iterable[int]) -> int:
+        """Delete the given seqs in one transaction and return how many rows
+        were deleted (D1, D6).
+
+        All or nothing: if the ack hook raises or the commit fails, no row is
+        deleted. Unknown or already-deleted seqs are an idempotent no-op (a
+        PUBACK can be replayed after a reconnect); duplicates in `seqs` count
+        once. `seqs` is consumed once, so a generator is fine. The hook runs
+        only when at least one row was deleted.
+        """
+        raise NotImplementedError
 
     def get(self, seq: int) -> StoredMessage | None:
         row = self._conn.execute(
