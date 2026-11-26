@@ -142,7 +142,25 @@ class SqliteQueue:
         method: after N report sends it calls `select_batch(1, {LOG})` to get
         the oldest waiting log even under a sustained report backlog.
         """
-        raise NotImplementedError
+        if limit < 1:
+            raise ValueError(f"limit must be >= 1, got {limit}")
+        sql = (
+            "SELECT seq, message_class, payload, created_at, clock_synced, "
+            "boot_id, boottime_ns FROM messages"
+        )
+        params: list[int] = []
+        if classes is not None:
+            wanted = sorted({int(c) for c in classes})
+            if not wanted:
+                raise ValueError("classes must not be empty (use None for all)")
+            sql += " WHERE message_class IN (%s)" % ",".join("?" * len(wanted))
+            params.extend(wanted)
+        # MessageClass is an IntEnum where a lower value means a higher
+        # priority, stored as that integer, so a numeric ORDER BY is the
+        # priority order. idx_messages_class_seq serves exactly this scan.
+        sql += " ORDER BY message_class, seq LIMIT ?"
+        params.append(limit)
+        return [_row_to_message(row) for row in self._conn.execute(sql, params)]
 
     def ack(self, seqs: Iterable[int]) -> int:
         """Delete the given seqs in one transaction and return how many rows
@@ -154,7 +172,36 @@ class SqliteQueue:
         once. `seqs` is consumed once, so a generator is fine. The hook runs
         only when at least one row was deleted.
         """
-        raise NotImplementedError
+        unique = set(seqs)  # single pass over the argument
+        if not unique:
+            return 0
+        totals: dict[MessageClass, list[int]] = {}
+        deleted = 0
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            for seq in sorted(unique):
+                row = self._conn.execute(
+                    "SELECT message_class, LENGTH(payload) FROM messages WHERE seq = ?",
+                    (seq,),
+                ).fetchone()
+                if row is None:
+                    continue
+                self._conn.execute("DELETE FROM messages WHERE seq = ?", (seq,))
+                entry = totals.setdefault(MessageClass(row[0]), [0, 0])
+                entry[0] += 1
+                entry[1] += row[1]
+                deleted += 1
+            if deleted and self._ack_hook is not None:
+                self._ack_hook(
+                    self._conn,
+                    {c: AckTotals(count=n, payload_bytes=b) for c, (n, b) in totals.items()},
+                )
+            # COMMIT inside the try, same reason as enqueue_batch.
+            self._conn.execute("COMMIT")
+        except BaseException:
+            self._rollback_if_open()
+            raise
+        return deleted
 
     def get(self, seq: int) -> StoredMessage | None:
         row = self._conn.execute(
@@ -162,17 +209,7 @@ class SqliteQueue:
             "boot_id, boottime_ns FROM messages WHERE seq = ?",
             (seq,),
         ).fetchone()
-        if row is None:
-            return None
-        return StoredMessage(
-            seq=row[0],
-            message_class=MessageClass(row[1]),
-            payload=bytes(row[2]),
-            created_at=row[3],
-            clock_synced=bool(row[4]),
-            boot_id=row[5],
-            boottime_ns=row[6],
-        )
+        return None if row is None else _row_to_message(row)
 
     def count_by_class(self) -> dict[MessageClass, int]:
         counts = {message_class: 0 for message_class in MessageClass}
@@ -200,3 +237,15 @@ def _validate(message_class: object, payload: object) -> None:
         )
     if not isinstance(payload, bytes):
         raise TypeError(f"payload must be bytes, got {type(payload).__name__}")
+
+
+def _row_to_message(row: Sequence) -> StoredMessage:
+    return StoredMessage(
+        seq=row[0],
+        message_class=MessageClass(row[1]),
+        payload=bytes(row[2]),
+        created_at=row[3],
+        clock_synced=bool(row[4]),
+        boot_id=row[5],
+        boottime_ns=row[6],
+    )

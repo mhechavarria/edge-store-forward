@@ -292,14 +292,9 @@ def test_closing_twice_is_harmless(db_path, clock):
     q.close()
 
 
-# --- T4: selection and atomic batch ack (RED: stubs raise NotImplementedError).
-# raises= keeps strict xfail from hiding a TypeError caused by a wrong signature.
+# --- T4: selection and atomic batch ack.
 
 from edge_store_forward.adapters.sqlite_queue import AckTotals  # noqa: E402
-
-_t4_red = pytest.mark.xfail(
-    strict=True, raises=NotImplementedError, reason="T4 not implemented yet"
-)
 
 
 class _HookBoom(Exception):
@@ -318,7 +313,6 @@ def _seed_mixed(queue):
     }
 
 
-@_t4_red
 def test_select_orders_by_class_then_seq(queue):
     s = _seed_mixed(queue)
 
@@ -329,14 +323,12 @@ def test_select_orders_by_class_then_seq(queue):
     ]
 
 
-@_t4_red
 def test_select_returns_full_stored_messages(queue):
     seq = queue.enqueue(MessageClass.REPORT, b"payload")
 
     assert queue.select_batch(1) == [queue.get(seq)]
 
 
-@_t4_red
 def test_select_honors_the_batch_limit_in_priority_order(queue):
     s = _seed_mixed(queue)
 
@@ -345,19 +337,16 @@ def test_select_honors_the_batch_limit_in_priority_order(queue):
     assert [m.seq for m in batch] == [s["alert1"], s["alert2"], s["rep1"]]
 
 
-@_t4_red
 def test_select_limit_larger_than_the_queue_returns_everything(queue):
     _seed_mixed(queue)
 
     assert len(queue.select_batch(1000)) == 6
 
 
-@_t4_red
 def test_select_on_an_empty_queue_returns_an_empty_list(queue):
     assert queue.select_batch(5) == []
 
 
-@_t4_red
 def test_select_does_not_delete_and_is_repeatable(queue):
     _seed_mixed(queue)
 
@@ -368,14 +357,12 @@ def test_select_does_not_delete_and_is_repeatable(queue):
     assert sum(queue.count_by_class().values()) == 6
 
 
-@_t4_red
 @pytest.mark.parametrize("bad_limit", [0, -1])
 def test_select_rejects_a_limit_below_one(queue, bad_limit):
     with pytest.raises(ValueError):
         queue.select_batch(bad_limit)
 
 
-@_t4_red
 def test_ack_removes_exactly_the_given_seqs(queue):
     s = _seed_mixed(queue)
 
@@ -388,7 +375,6 @@ def test_ack_removes_exactly_the_given_seqs(queue):
         assert queue.get(s[kept]) is not None
 
 
-@_t4_red
 def test_acked_messages_are_no_longer_selected(queue):
     s = _seed_mixed(queue)
 
@@ -397,7 +383,6 @@ def test_acked_messages_are_no_longer_selected(queue):
     assert s["alert1"] not in [m.seq for m in queue.select_batch(10)]
 
 
-@_t4_red
 def test_ack_of_unknown_and_already_deleted_seqs_is_a_no_op(queue):
     s = _seed_mixed(queue)
     assert queue.ack([s["alert1"]]) == 1
@@ -406,7 +391,6 @@ def test_ack_of_unknown_and_already_deleted_seqs_is_a_no_op(queue):
     assert sum(queue.count_by_class().values()) == 5
 
 
-@_t4_red
 def test_ack_mixing_known_and_unknown_seqs_deletes_the_known_ones(queue):
     s = _seed_mixed(queue)
 
@@ -414,14 +398,12 @@ def test_ack_mixing_known_and_unknown_seqs_deletes_the_known_ones(queue):
     assert queue.get(s["log1"]) is None
 
 
-@_t4_red
 def test_ack_counts_duplicate_seqs_once(queue):
     s = _seed_mixed(queue)
 
     assert queue.ack([s["log1"], s["log1"]]) == 1
 
 
-@_t4_red
 def test_ack_of_nothing_returns_zero(queue):
     _seed_mixed(queue)
 
@@ -429,7 +411,6 @@ def test_ack_of_nothing_returns_zero(queue):
     assert sum(queue.count_by_class().values()) == 6
 
 
-@_t4_red
 def test_ack_survives_close_and_reopen(db_path, clock):
     with SqliteQueue(db_path, clock) as q:
         s = _seed_mixed(q)
@@ -445,7 +426,6 @@ def test_ack_survives_close_and_reopen(db_path, clock):
         }
 
 
-@_t4_red
 def test_hook_receives_per_class_totals_of_the_deleted_rows(db_path, clock):
     seen = []
     with SqliteQueue(db_path, clock, ack_hook=lambda conn, t: seen.append(dict(t))) as q:
@@ -464,7 +444,6 @@ def test_hook_receives_per_class_totals_of_the_deleted_rows(db_path, clock):
     ]
 
 
-@_t4_red
 def test_hook_is_not_called_when_nothing_was_deleted(db_path, clock):
     calls = []
     with SqliteQueue(db_path, clock, ack_hook=lambda conn, t: calls.append(t)) as q:
@@ -476,7 +455,6 @@ def test_hook_is_not_called_when_nothing_was_deleted(db_path, clock):
     assert calls == []
 
 
-@_t4_red
 def test_hook_runs_inside_the_transaction_after_the_delete(db_path, clock):
     observed = {}
 
@@ -493,7 +471,6 @@ def test_hook_runs_inside_the_transaction_after_the_delete(db_path, clock):
     assert observed == {"in_transaction": True, "rows_left": 1}
 
 
-@_t4_red
 def test_hook_writes_commit_together_with_the_delete(db_path, clock):
     def hook(conn, totals):
         conn.execute("UPDATE budget SET used = used + ?", (totals[MessageClass.LOG].payload_bytes,))
@@ -509,7 +486,6 @@ def test_hook_writes_commit_together_with_the_delete(db_path, clock):
         assert q.get(seq) is None
 
 
-@_t4_red
 def test_a_failing_hook_rolls_back_the_delete_and_its_own_writes(db_path, clock):
     def hook(conn, totals):
         conn.execute("UPDATE budget SET used = used + 100")
@@ -530,7 +506,6 @@ def test_a_failing_hook_rolls_back_the_delete_and_its_own_writes(db_path, clock)
         assert not q._conn.in_transaction
 
 
-@_t4_red
 def test_a_failed_commit_during_ack_deletes_nothing_and_leaves_no_open_transaction(queue):
     seq = queue.enqueue(MessageClass.ALERT, b"a")
     real = queue._conn
@@ -543,7 +518,6 @@ def test_a_failed_commit_during_ack_deletes_nothing_and_leaves_no_open_transacti
     assert queue.ack([seq]) == 1  # the connection is usable and the row survived
 
 
-@_t4_red
 def test_select_can_filter_to_logs_under_a_report_backlog(queue):
     for i in range(5):
         queue.enqueue(MessageClass.REPORT, b"r%d" % i)
@@ -556,7 +530,6 @@ def test_select_can_filter_to_logs_under_a_report_backlog(queue):
     assert [m.seq for m in batch] == [oldest_log]
 
 
-@_t4_red
 def test_select_class_subset_keeps_priority_then_seq_order(queue):
     s = _seed_mixed(queue)
 
@@ -565,7 +538,6 @@ def test_select_class_subset_keeps_priority_then_seq_order(queue):
     assert [m.seq for m in batch] == [s["rep1"], s["rep2"], s["log1"], s["log2"]]
 
 
-@_t4_red
 def test_select_with_a_class_filter_does_not_delete(queue):
     _seed_mixed(queue)
 
@@ -574,21 +546,18 @@ def test_select_with_a_class_filter_does_not_delete(queue):
     assert sum(queue.count_by_class().values()) == 6
 
 
-@_t4_red
 def test_select_with_a_filter_matching_nothing_returns_empty(queue):
     queue.enqueue(MessageClass.ALERT, b"a")
 
     assert queue.select_batch(5, classes={MessageClass.LOG}) == []
 
 
-@_t4_red
 @pytest.mark.parametrize("empty", [set(), [], ()])
 def test_select_rejects_an_empty_class_filter(queue, empty):
     with pytest.raises(ValueError):
         queue.select_batch(5, classes=empty)
 
 
-@_t4_red
 def test_ack_accepts_a_one_shot_generator(db_path, clock):
     seen = []
     with SqliteQueue(db_path, clock, ack_hook=lambda conn, t: seen.append(dict(t))) as q:
@@ -596,7 +565,7 @@ def test_ack_accepts_a_one_shot_generator(db_path, clock):
         r = q.enqueue(MessageClass.REPORT, b"12")
         keep = q.enqueue(MessageClass.LOG, b"keep")
 
-        deleted = q.ack(s for s in [a, 99_999, r, a])
+        deleted = q.ack(s for s in [a, r, 99_999, r])
 
         assert deleted == 2
         assert q.get(a) is None and q.get(r) is None
@@ -607,3 +576,33 @@ def test_ack_accepts_a_one_shot_generator(db_path, clock):
             MessageClass.REPORT: AckTotals(count=1, payload_bytes=2),
         }
     ]
+
+
+class _HookAbort(BaseException):
+    """Not an Exception: like KeyboardInterrupt, `except Exception` misses it."""
+
+
+def test_a_base_exception_from_the_hook_rolls_back_and_propagates(db_path, clock):
+    def hook(conn, totals):
+        raise _HookAbort
+
+    with SqliteQueue(db_path, clock, ack_hook=hook) as q:
+        seq = q.enqueue(MessageClass.ALERT, b"a")
+
+        with pytest.raises(_HookAbort):
+            q.ack([seq])
+
+        assert q.get(seq) is not None
+        assert not q._conn.in_transaction
+
+
+def test_acking_nothing_opens_no_transaction(db_path, clock):
+    with SqliteQueue(db_path, clock) as q:
+        q.enqueue(MessageClass.ALERT, b"a")
+        statements = []
+        q._conn.set_trace_callback(statements.append)
+
+        assert q.ack([]) == 0
+
+        q._conn.set_trace_callback(None)
+    assert not [s for s in statements if s.strip().upper().startswith(("BEGIN", "COMMIT"))]

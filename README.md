@@ -32,5 +32,92 @@ that implements it lands. Index:
 | D6 | SQLite in WAL mode with `synchronous=FULL`; writes are batched to bound fsyncs. |
 | D7 | Strict priority with an every-N rule so logs are never starved. |
 | D8 | Durations use the monotonic clock; the wall clock is only for dates; order comes from a sequence number. |
-| D9 | AWS IoT Core quotas are enforced on the device: 128 KB payload, publish rate, in-flight window. |
+| D9 | AWS IoT Core quotas bound the configuration: 128 KB payload, publish rate, in-flight window. Runtime enforcement lands in later tasks. |
 | D10 | Compression is out of scope. |
+
+### D1: the delivery boundary is the PUBACK
+
+A message is deleted from the queue only after the broker acknowledges it
+(MQTT QoS 1 PUBACK). Delivery is at-least-once: if the link drops after the
+broker accepted a message but before the PUBACK arrives, the message is sent
+again. Duplicates are possible, so every message keeps its `seq`, which is the
+dedupe id for the consumer (`(device_id, seq)`).
+
+PUBACK means the broker accepted the message, not that the cloud processed it.
+Durability after that point is the cloud's job (rule error actions and an
+idempotent consumer).
+
+Rejected: an end-to-end acknowledgement from the consumer. It adds a protocol,
+more state on the device, and spends SIM data on every message.
+
+Code: `SqliteQueue.ack` deletes only the seqs it is given, so the forwarder
+(later task) decides when. `seq` is `AUTOINCREMENT` and never reused. Tests:
+`test_ack_removes_exactly_the_given_seqs`,
+`test_ack_of_unknown_and_already_deleted_seqs_is_a_no_op` (a replayed PUBACK is
+harmless), `test_seq_is_never_reused_after_the_highest_row_is_deleted`.
+
+### D2: the ack hook (the part that has landed)
+
+Only one piece of D2 exists today: `SqliteQueue.ack` accepts an `ack_hook`
+that runs inside the same transaction as the delete, after the rows are gone
+and before COMMIT. It receives the same connection and the bytes and count
+acked per class. Whatever it writes commits or rolls back together with the
+delete, so a persistent byte counter cannot drift from what was actually
+removed, and it needs no separate transaction and no extra commit or fsync.
+
+Not built yet: the token bucket, the billing-period budget, the alert reserve
+and the counter itself. The hook is the extension point they will use.
+
+Rejected: updating the counter in a separate transaction. A crash between the
+two would double count or lose bytes.
+
+Tests: `test_hook_runs_inside_the_transaction_after_the_delete`,
+`test_hook_writes_commit_together_with_the_delete`,
+`test_a_failing_hook_rolls_back_the_delete_and_its_own_writes`.
+
+### D6: WAL, `synchronous=FULL`, and batching
+
+The queue opens SQLite in WAL mode with `synchronous=FULL`, and checks both by
+reading the pragmas back. With `NORMAL`, the last commits can be lost on power
+loss, which would break the promise that an accepted message is not lost.
+
+The price is one fsync per commit, so the plan is to bound it by batching.
+What the code provides today: `enqueue_batch` writes a batch in one
+transaction, and `ack` deletes a batch in one transaction. The policy that
+uses them (logs and reports enqueued in batches, an alert written alone and
+immediately with its own fsync) belongs to the callers and lands in later
+tasks; `enqueue` and `enqueue_batch` do not enforce it per class. No claim
+about disk wear is made without a measurement.
+
+Rejected: `synchronous=NORMAL`, for the durability reason above.
+
+Code: `SqliteQueue._configure`, `enqueue_batch`, `ack`. Tests:
+`test_opening_the_queue_enables_wal_journal_mode`,
+`test_queue_connection_uses_synchronous_full`,
+`test_batch_commits_once_for_all_items`,
+`test_ack_survives_close_and_reopen`,
+`test_a_failed_commit_during_ack_deletes_nothing_and_leaves_no_open_transaction`.
+
+### D9: IoT Core quotas in the configuration (the part that has landed)
+
+`Config` (`src/edge_store_forward/config.py`) validates its values when it is
+built and raises `ConfigError` otherwise. What is enforced:
+
+- `max_message_bytes`: 1 to 128 KB (the IoT Core payload limit).
+- `inflight_window`: 1 to 100 (the QoS 1 unacknowledged limit); default 10.
+- `publish_rate_per_s`: 1 to 100 (the per-connection publish limit); default
+  90, below the quota because it counts inbound and outbound together.
+- `starvation_every_n`: at least 1; no upper bound.
+- All values must be integers; booleans are rejected.
+
+This is configuration validation only. Nothing checks a payload at enqueue,
+limits the publish rate or caps the in-flight window at runtime yet; those
+arrive with the admission, rate limiter and forwarder tasks. Whether the broker
+still sends a PUBACK for a publish it discards for rate is undocumented, so
+staying under the quota is the defense.
+
+Not controlled on purpose: the 512 KB/s per-connection throughput quota. A SIM
+link is far slower than that, so a limiter for it would never engage.
+
+Tests: `tests/test_config.py` (`test_out_of_range_values_are_rejected`,
+`test_boundary_values_are_accepted`, `test_non_integer_values_are_rejected`).
