@@ -27,7 +27,6 @@ def test_config_is_immutable():
         config.inflight_window = 50  # type: ignore[misc]
 
 
-@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception, reason="validation not implemented yet")
 @pytest.mark.parametrize(
     "field, value",
     [
@@ -59,7 +58,6 @@ def test_boundary_values_are_accepted(field, value):
     assert getattr(Config(**{field: value}), field) == value
 
 
-@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception, reason="validation not implemented yet")
 @pytest.mark.parametrize("value", ["10", 10.0, True])
 def test_non_integer_values_are_rejected(value):
     with pytest.raises(ConfigError, match="inflight_window"):

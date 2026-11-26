@@ -12,7 +12,7 @@ Source: https://docs.aws.amazon.com/general/latest/gr/iot-core.html
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 AWS_MAX_PAYLOAD_BYTES = 128 * 1024
 """Max MQTT publish payload. Larger publishes are rejected by the broker."""
@@ -28,6 +28,15 @@ class ConfigError(ValueError):
     """A configuration value is out of its allowed range."""
 
 
+# field name -> (minimum, maximum or None for unbounded)
+_BOUNDS: dict[str, tuple[int, int | None]] = {
+    "max_message_bytes": (1, AWS_MAX_PAYLOAD_BYTES),
+    "inflight_window": (1, AWS_MAX_INFLIGHT),
+    "publish_rate_per_s": (1, AWS_MAX_PUBLISH_RATE_PER_S),
+    "starvation_every_n": (1, None),
+}
+
+
 @dataclass(frozen=True)
 class Config:
     max_message_bytes: int = AWS_MAX_PAYLOAD_BYTES
@@ -41,3 +50,17 @@ class Config:
 
     starvation_every_n: int = 10
     """After this many report sends, a waiting log goes next (D7)."""
+
+    def __post_init__(self) -> None:
+        for field in fields(self):
+            _check_bounds(field.name, getattr(self, field.name))
+
+
+def _check_bounds(name: str, value: object) -> None:
+    minimum, maximum = _BOUNDS[name]
+    # bool is an int subclass; reject it explicitly.
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ConfigError(f"{name} must be an integer, got {value!r}")
+    if value < minimum or (maximum is not None and value > maximum):
+        upper = "" if maximum is None else f" and <= {maximum}"
+        raise ConfigError(f"{name} must be >= {minimum}{upper}, got {value}")
