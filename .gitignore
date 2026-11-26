@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+build/
+dist/
+
+# Local queue databases created by the simulator
+*.db
+*.db-wal
+*.db-shm
