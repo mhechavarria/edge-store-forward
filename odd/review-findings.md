@@ -1,0 +1,126 @@
+# Review findings log
+
+Evidence of what pre-commit reviews caught during this feature, why the
+author side (writer + orchestrator) missed it, and the process change meant to
+catch it earlier. Companion to `odd/tasks/edge-store-forward.md`.
+
+Scope: session of 2026-11-26, tasks T4, T5 design, T5a, T5b. Every finding was
+resolved before its commit unless marked REJECTED.
+
+Roles: **writer** = the delegated implementation agent; **parent** = the
+orchestrating agent; **Codex** = the read-only pre-commit reviewer;
+**Mariano** = the author, who approves every commit.
+
+## Catalog
+
+Categories:
+- **A** Cross-decision conflict: the change violates a decision outside the
+  task's own list.
+- **B** Non-discriminating test: the test passes with the right code and also
+  with a plausible wrong one.
+- **C** Device condition ignored: full disk, previous schema, concurrency,
+  scale, power loss.
+- **D** Doc or README claim not backed by code or by the decisions doc.
+- **E** Spec gap: a case no decision covered.
+- **F** Author-side reporting or reasoning error.
+- **G** Reviewer false positive (REJECTED).
+
+| ID | Task / pass | Finding | Cat | Found by | Fix | Commit |
+|---|---|---|---|---|---|---|
+| F01 | T4 RED, Codex 1 | `select_batch(limit)` cannot give T7 the oldest log under a sustained report backlog (D7) | A | Codex | `classes` filter + backlog test | 8547f30 |
+| F02 | T4 RED, Codex 1 | `ack(Iterable)` only tested with lists; a double-iterating implementation passes | B | Codex | one-shot generator test | 8547f30 |
+| F03 | T4 GREEN, Codex 1 | README D2: hook "costs no extra write to the disk" (it writes WAL pages) | D | Codex | "no separate transaction, no extra commit or fsync" | 1890891 |
+| F04 | T4 GREEN, Codex 1 | README D6 claimed per-class batching is enforced; it was caller policy | D | Codex | reworded to what the code provides | 1890891 |
+| F05 | T4 GREEN, parent | README D9 "Rejected" alternative invented, not in the decisions doc | D | parent | replaced with the doc's real one (no 512 KB/s control) | 1890891 |
+| F06 | T4 GREEN, Codex 2 | mutant `except BaseException` -> `except Exception` survived | B | Codex | hook raising a direct BaseException subclass | 1890891 |
+| F07 | T4 GREEN, Codex 2 | mutant "empty ack opens an empty transaction" survived | B | Codex | trace test: no BEGIN/COMMIT | 1890891 |
+| F08 | T4 close, parent | odd doc "Next step" stale since before T1 | D | parent | rewritten | 1b53226 |
+| F09 | T5 design, Codex | D3 "alerts never dropped" promises more than D4 (shared disk) allows | A | Codex | D14: an accepted alert is never deleted; admission can be rejected | ecf8ae5 |
+| F10 | T5 design, parent | dedupe on `(device_id, seq)` silently drops new messages after a db recreation (AUTOINCREMENT restarts) | A | parent | D13(c): `(device_id, queue_epoch, seq)` | ecf8ae5 |
+| F11 | T5 design, parent | `enqueue_batch` accepts mixed classes; D15 ambiguous for them | E | parent (reading code) | mixed batches forbidden | ecf8ae5 |
+| F12 | T5 design, parent | parent proposed updating usage through `ack_hook` (would take T9's only slot) | F | parent (self) | usage updated inside `ack`, hook left for T9 | ecf8ae5 |
+| F13 | T5a RED, Codex 1 | an existing test used a mixed batch, contradicting the new D15 | A | Codex | single-class batch | 09563cf |
+| F14 | T5a RED, Codex 1 | no test that usage rolls back on a mid-batch enqueue failure | B | Codex | test added | 09563cf |
+| F15 | T5a RED, Codex 2 | oversize payload only tested in last position | B | Codex | parametrized first/last | 09563cf |
+| F16 | T5a RED, Codex 2 | duplicate seq in ack could decrement usage twice | B | Codex | `ack([s, s])` test | 09563cf |
+| F17 | T5a RED, Codex 2 | mixed-class rejection only tested for ALERT/LOG | B | Codex | all 6 ordered pairs | 09563cf |
+| F18 | T5a RED, Codex 2 | xfail could hide another NotImplementedError | G | Codex | REJECTED: markers are removed in the GREEN commit; only `usage()` was a stub | - |
+| F19 | T5a GREEN, writer | mutants "usage after COMMIT" and "mixed check on first two items" survived | B | writer (own mutation run) | three tests | e179134 |
+| F20 | T5a GREEN, Codex 2 | upgrade from a T4-schema db (no `class_usage`) untested | C | Codex | migration test | e179134 |
+| F21 | T5a GREEN, Codex 2 | open-time rebuild cost (scan, write lock) undocumented | D | Codex | noted, then in README D12 | de9874e |
+| F22 | T5a GREEN, Codex 3 | unconditional usage rewrite at open: a healthy db on a later-full disk can never open, a crash loop against D4. **Passes 1 and 2 had not seen it** | C+A | Codex | verify at open, repair only if inconsistent | e179134 |
+| F23 | T5a GREEN, Codex targeted | the F22 fix was proven only against an authorizer, not a real SQLITE_FULL; WAL/SHM writes sit below the queue | C | Codex | `max_page_count` test; D4 amended (open on a full filesystem moves to T6) | e179134, 03c8e0b |
+| F24 | T5a GREEN, Codex targeted | T5b note in the odd doc stale after F22 | D | Codex | reworded | 03c8e0b |
+| F25 | T5b RED, Codex 1 | cap check read usage before BEGIN IMMEDIATE (TOCTOU) | C | Codex (parent suspected it) | check inside the transaction | 1c1481f |
+| F26 | T5b RED, Codex 1 | `queue_epoch` not on `StoredMessage` | - | Codex | design decision by Mariano: the forwarder stamps it (T13) | 5e87e6a |
+| F27 | T5b RED, Codex 2 | the two-connection regression test ran sequentially, so it did not prove F25 | B | Codex | deterministic interleave proxy, verified against the mutant | 1c1481f |
+| F28 | T5b GREEN, Codex 1 | eviction kept every victim id and ran one DELETE per row: unbounded memory and transaction | C | Codex | seq-ordered cursor, O(1) state, one DELETE by threshold | de9874e |
+| F29 | T5b GREEN, Codex 1 | claimed the `>=` / `>` mutant survives | G+F | Codex | REJECTED: re-run killed it in 10+ tests. The writer's report had also cited the wrong catching test | de9874e |
+| F30 | T5b GREEN, parent | README: accepted alert/report "never deleted" (ack deletes it on PUBACK) | D | parent | "never deleted before delivery (D1)" | de9874e |
+| F31 | T5b GREEN, parent | README: drift + full disk "fails open"; observed: the repair succeeds in place | D | parent | reworded to the observed behavior | de9874e |
+
+Totals (31 findings; F22 counts in A and C, F29 in F and G, F26 was a design
+choice with no category): A 5, B 9, C 5, D 8, E 1, F 2, G 2.
+By finder: Codex 23 (2 of them rejected), parent 7, writer 1.
+
+## Root causes
+
+1. **The brief carries only the task's decisions.** The writer got "D1, D2, D6"
+   and never checked D4 or D7. Codex had the whole doc and crossed everything
+   (F01, F09, F13, F22).
+2. **Tests are designed to pass, not to discriminate.** Mutants were tried only
+   after GREEN, and only the ones the writer thought of, which are its own blind
+   spots (F02, F06, F07, F14-F17, F19, F27).
+3. **Device reality is not in the functional spec.** Full disk, previous
+   schema, a second connection and volume appear in the doc's Problem section,
+   not in task text (F20, F22, F23, F25, F28).
+4. **Docs are written from intent, not from code.** Absolute words (never,
+   no, zero, always) and invented "Rejected" lines (F03-F05, F30, F31).
+5. **The orchestrator relayed instead of reviewing.** The parent rarely read
+   the code diff before Codex and accepted writer mutant tables unchecked (F29).
+6. **Findings follow the questions.** T5a GREEN pass 1 said COMMIT; pass 3
+   found the crash loop because it was asked about device conditions
+   explicitly. The questions that found it were asked at review time, not at
+   writing time.
+
+Reviewers are also wrong sometimes (F18, F29): a finding is a claim to verify,
+not a verdict.
+
+## Process changes (from 2026-11-27)
+
+1. **Constraint sweep in every brief.** For every write or I/O path, the writer
+   lists which decisions D0-D15 it touches and why it does not violate them.
+2. **Device-conditions checklist**, answered per task: reboot and power loss,
+   disk full, database from the previous schema, a second connection writing,
+   large volume (memory and transaction length), failure at each step of a
+   transaction.
+3. **Mutant-first RED.** Each new test names the wrong implementation it kills.
+   Mandatory categories: position (first, middle, last), duplicates, one-shot
+   iterables, boundaries (equal and +/-1), deterministic concurrent
+   interleave, schema upgrade.
+4. **Writer self-review before handoff**, with the same questions Codex will
+   get, each answered PASS or finding.
+5. **Backed claims in docs.** Every README sentence cites code or a test; every
+   "Rejected" cites its line in the decisions doc; the parent greps for
+   absolute words before review.
+6. **Parent reads the diff before Codex** and re-runs one reported mutant at
+   random.
+
+Codex stays (2 passes by default). The goal is to move it from finding to
+confirming.
+
+## How we will measure it
+
+Per task from T6 on, record: findings per pass, by category, and by finder.
+Success = fewer A, B, C findings on Codex pass 1, and no category recurring
+after its checklist item exists. If a category keeps appearing, the checklist
+item is wrong or not applied: fix the item, not just the instance.
+
+Codex findings per pass, RED and GREEN added together (rejected ones in
+brackets):
+
+| Task | Pass 1 | Pass 2 | Extra passes | Categories | Notes |
+|---|---|---|---|---|---|
+| T4 (baseline) | 4 | 2 | - | A, B, D | |
+| T5a (baseline) | 2 | 5 [+1] | 3 | A, B, C, D | GREEN pass 1 said COMMIT; pass 3 found F22 |
+| T5b (baseline) | 3 [+1] | 1 | - | B, C | one pass-1 item (F26) was a design choice |
