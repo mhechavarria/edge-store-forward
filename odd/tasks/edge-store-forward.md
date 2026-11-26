@@ -116,7 +116,7 @@ touches 2+ non-trivial files).
       excluded): medium (configuration_change), review_due false (under_budget),
       2129 changed lines in the slice; boundary remains 65cce68. Note: the native
       budget reports under_budget well past ~400 lines; not investigated.
-- [ ] T5b Overflow and identity: report batches rejected when they do not fit,
+- [x] T5b Overflow and identity: report batches rejected when they do not fit,
       log eviction of oldest queued logs (all or nothing per batch), logs_dropped
       and log_bytes_dropped, queue_meta with queue_epoch; README D1 fixed to
       (device_id, queue_epoch, seq), README D3/D11-D15 expanded. (D3, D13, D14, D15)
@@ -126,6 +126,32 @@ touches 2+ non-trivial files).
       every open does a read-only scan of all payloads (startup latency
       proportional to queue size); only inconsistent usage takes the write lock
       (BEGIN IMMEDIATE) and repairs. Acceptable for a single-owner device process.
+      Route: delegated writer (2 non-trivial files + README; fresh writer after
+      T5a). Done 2026-11-26: docs 5e87e6a (D13c clarification), RED 1c1481f
+      (144 passed, 45 xfailed), GREEN de9874e (192 passed); pushed.
+      Interface: QueueFullError(Exception) with message_class, requested_bytes,
+      used_bytes, cap_bytes (not a ValueError: backpressure, not a bad batch);
+      DropCounters(logs_dropped, log_bytes_dropped) via drop_counters();
+      queue_epoch property; queue_meta(id, queue_epoch, logs_dropped,
+      log_bytes_dropped) created with the db; a T5a db gets a new epoch.
+      Codex RED: pass 1 caught the cap check before BEGIN (TOCTOU), moved inside
+      the tx; pass 2 showed the two-connection test was sequential, replaced by a
+      deterministic interleave (proxy runs A's enqueue at B's BEGIN), verified
+      against a check-before-BEGIN mutant with --runxfail on a temp copy.
+      Mariano chose that the forwarder (T13) stamps queue_epoch, not StoredMessage.
+      Codex GREEN: pass 1 caught unbounded eviction (all victim ids + one DELETE
+      per row), rewritten as a seq-ordered cursor with O(1) state + one DELETE by
+      threshold (window function rejected: SQLite buffers the partition); Codex's
+      claim that the >=/> mutant survived was FALSE (re-run: 10+ tests kill it),
+      dedicated test added anyway; pass 2 COMMIT, no findings. Parent caught two
+      README overclaims: "never deleted" (ack deletes; now "before delivery") and
+      drift + full disk (repair succeeds in place; open fails only if the repair
+      cannot write). 0-byte logs ahead of the threshold are evicted and counted
+      (age, not size), pinned by a test. Mutants: 12 by hand, 1 equivalent
+      (reject after evicting is undone by the rollback). Mariano approved each
+      commit. Review assess (base 65cce68, committed-only, .atl/ excluded): medium
+      (configuration_change), review_due false (under_budget), 3223 changed lines;
+      boundary remains 65cce68.
 - [ ] T6 SQLITE_FULL handling and emergency alert admission (purge oldest logs). (D4)
       Also decide the deferred D12 case: usage drift found at open while the disk
       is full (today: open fails with an explicit error). And make an open that
@@ -412,8 +438,13 @@ Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed la
 
 ## Next step
 
-T1-T4 and T5a done and pushed (last e179134 + 03c8e0b). Next: T5b (overflow and
-identity: report rejection, log eviction, drop counters, queue_epoch, README
-D1 fix and D3/D11-D15 expansion incl. the open-time cost and D4 amendment).
+T1-T5b done and pushed (last code de9874e). The queue is complete for admission
+(caps, eviction, counters, epoch). Next: T6 (SQLITE_FULL on enqueue, emergency
+purge of logs for an alert, open failure on a full disk as a retryable
+condition, the deferred drift + full disk case).
+FIRST decision on resume (raised 2026-11-26 evening): pace. T4-T5b took one day
+with 2-3 Codex passes per commit; T6-T20 + T18b do not fit before the demo on
+Mon 2026-11-30 15:00. Choose what reaches the demo (candidate: forwarder over
+the fake broker T12-T14 and the simulator T16 before T6).
 Before the demo: T18b, theory vs implementation walkthrough with Mariano. Discuss
 the demo UI before T20. IoT Core spike cut-off Sun 2026-11-29 12:00 (spike done).
