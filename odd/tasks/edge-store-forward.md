@@ -104,7 +104,16 @@ touches 2+ non-trivial files).
       (device_id, queue_epoch, seq), README D3/D11-D15 expanded. (D3, D13, D14, D15)
       T5 was split 2026-11-26 (Mariano): the design conversation grew it past
       ~600 lines with tests.
+      README D12 must also state the open-time cost (Codex, T5a GREEN pass 2):
+      every open does a read-only scan of all payloads (startup latency
+      proportional to queue size); only inconsistent usage takes the write lock
+      (BEGIN IMMEDIATE) and repairs. Acceptable for a single-owner device process.
 - [ ] T6 SQLITE_FULL handling and emergency alert admission (purge oldest logs). (D4)
+      Also decide the deferred D12 case: usage drift found at open while the disk
+      is full (today: open fails with an explicit error). And make an open that
+      fails because the disk is full a retryable condition (backoff plus a
+      signal), never a process exit: that is where D4's "never a crash loop"
+      is actually guaranteed (D4 amendment).
 - [ ] T7 Scheduler: strict priority plus the every-N starvation rule. (D7)
 - [ ] T8 Byte token bucket on an injectable monotonic clock. (D2, D8)
 - [ ] T9 Persistent billing-period budget, alert reserve, atomic ack accounting;
@@ -165,6 +174,16 @@ Reviewed point by point after a Codex critique. Confirmed decisions:
   cap): SQLITE_FULL on enqueue = rejection, never a crash loop; emergency purge of
   oldest logs to make room for an alert (counted in logs_dropped); no VACUUM
   (deleted pages are reused; VACUUM rewrites the whole db and needs free space).
+  [Amended 2026-11-26, Codex targeted pass on T5a GREEN, confirmed by Mariano:
+  the queue cannot guarantee that OPEN survives a full filesystem. In WAL mode,
+  per the SQLite docs (not verified here), the last connection to close deletes
+  -wal and -shm, so the next open must recreate them, below anything the queue
+  controls. What the queue guarantees: a healthy open issues no writes of its
+  own (T5a). "Never a crash loop" is guaranteed one level up, in T6: an open
+  failure caused by a full disk is a retryable condition (backoff plus a
+  signal), not a process exit. Tests prove the queue's part only: an authorizer
+  that denies DML/DDL, and a genuine SQLITE_FULL via PRAGMA max_page_count, which
+  caps the main db file but not -wal/-shm.]
 - D5 Disk monitoring: free space read with shutil.disk_usage (read-only, no eMMC
   write) and carried in the periodic report; device-side ALERT on 80/90/95%
   thresholds with hysteresis (re-arm 5 points below), inheriting the alert budget
@@ -241,7 +260,17 @@ Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed la
   class_usage(class, bytes)), updated INSIDE the queue in the same BEGIN IMMEDIATE
   transaction as enqueue, ack and eviction: extra page writes, no extra commit or
   fsync (D6). Rebuilt once with SUM(LENGTH(payload)) at open, to self-heal drift
-  from a bug or manual edit. A property test asserts total == SUM after every
+  from a bug or manual edit. [Amended 2026-11-26, Codex T5a GREEN pass 3, confirmed
+  by Mariano: VERIFIED at open, repaired ONLY if rows are missing or differ. An
+  unconditional rewrite needs WAL space, so a healthy db on a disk that filled
+  later could never open again: a crash loop, against D4. Drift AND a full disk
+  together (needs a bug or manual edit plus a full disk) fails open with an
+  explicit error; finer handling deferred to T6. Observed under a genuine
+  SQLITE_FULL (max_page_count): the repair rewrites three tiny rows in place and
+  needs no new page, so it succeeded; it fails explicitly only when the repair
+  itself cannot write. This removes the cause the
+  queue controls; it does not make open survive a full filesystem (see the D4
+  amendment).] A property test asserts total == SUM after every
   operation. Counted bytes = payload only (LENGTH(payload)): exact, stable,
   testable, same measure as the D9 128 KB ceiling; row, index, page and WAL
   overhead varies and counting it would be false precision; physical disk is D4/D5.
@@ -355,7 +384,7 @@ Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed la
 
 ## Next step
 
-T1-T4 done and pushed (last 1890891). T5 design decided (D11-D15) and split.
-Next: T5a RED (accounting and limits), then T5b.
+T1-T4 done and pushed. T5 design decided (D11-D15) and split. T5a RED committed
+(09563cf); T5a GREEN in review (3 Codex passes). Next: commit T5a GREEN, then T5b.
 Before the demo: T18b, theory vs implementation walkthrough with Mariano. Discuss
 the demo UI before T20. IoT Core spike cut-off Sun 2026-11-29 12:00 (spike done).
