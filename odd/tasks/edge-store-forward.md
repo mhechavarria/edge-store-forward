@@ -142,6 +142,8 @@ touches 2+ non-trivial files).
 - [ ] T12 Transport port and fake broker: PUBACK, dedupe, link cuts. (D1)
 - [ ] T13 Forwarder happy path: priority drain, in-flight window 10, delete only
       on PUBACK. (D1, D9)
+      Must test that every published message carries
+      message_id = (device_id, queue_epoch, seq) (D13c clarification).
 - [ ] T14 Forwarder retry/reconnect behavior, stable message ids.
 - [ ] T15 Disk free-space metric in the report; threshold alerts with hysteresis
       optional. (D5)
@@ -323,6 +325,14 @@ Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed la
   queue_epoch therefore travels on EVERY message, not only in the report.
   Found by the parent from Codex's boot_id/device_id argument; neither review
   stated it directly.
+  Clarified 2026-11-26 (Codex T5b RED pass 1 asked for queue_epoch on
+  StoredMessage; Mariano chose otherwise): "every message" means every PUBLISHED
+  message. The queue exposes queue.queue_epoch (one value per database); the
+  forwarder (T13) builds message_id = (device_id, queue_epoch, seq) when it
+  publishes. StoredMessage stays what the row holds. Rejected: an epoch field
+  on StoredMessage (the same value repeated on every row, no information).
+  The risk that the forwarder forgets it is covered by a T13 test on the
+  published message against the fake broker.
   Out of T5: rejected_reports / rejected_alerts counters for SQLITE_FULL (T6/T15;
   persisting them exactly while SQLite is full is itself a problem).
 - D14 Alert guarantee reworded (AMENDS D3): "An accepted alert is never deleted.
