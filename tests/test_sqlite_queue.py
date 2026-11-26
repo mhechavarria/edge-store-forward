@@ -1107,23 +1107,12 @@ def test_usage_repair_under_a_real_sqlite_full_rewrites_in_place(
 
 # --- T5b: cap enforcement at enqueue (D11, D14, D15), loss counters (D13a),
 # queue_epoch (D13b).
-#
-# RED convention: new tests that exercise unimplemented behavior are xfail with
-# raises=NotImplementedError, so any other exception (a TypeError from a bad
-# call, an AssertionError from a wrong result) is a real failure, not hidden.
-# The stub raises NotImplementedError when a batch does not fit its class cap
-# and from drop_counters() / queue_epoch. Tests that pass today (caps reached
-# exactly, caps not reached) are regression guards and are not marked.
 
 import uuid  # noqa: E402
 
 from edge_store_forward.adapters.sqlite_queue import (  # noqa: E402
     DropCounters,
     QueueFullError,
-)
-
-_t5b = pytest.mark.xfail(
-    strict=True, raises=NotImplementedError, reason="T5b not implemented"
 )
 
 _CAPPED = [MessageClass.ALERT, MessageClass.REPORT]
@@ -1180,7 +1169,6 @@ def test_the_two_value_errors_are_not_queue_full(small):
     assert not isinstance(mixed.value, QueueFullError)
 
 
-@_t5b
 def test_a_validation_error_wins_over_a_full_queue(small):
     small.enqueue_batch([(MessageClass.REPORT, _bytes(10)), (MessageClass.REPORT, _bytes(10))])
 
@@ -1189,8 +1177,6 @@ def test_a_validation_error_wins_over_a_full_queue(small):
     with pytest.raises(ValueError) as mixed:
         small.enqueue_batch([(MessageClass.REPORT, b"1"), (MessageClass.LOG, b"2")])
     assert not isinstance(mixed.value, QueueFullError)
-    # Reaching this line means no QueueFullError was raised; the xfail marker
-    # is satisfied only by the stub's NotImplementedError today.
     assert small.drop_counters() == _no_drops()
 
 
@@ -1217,7 +1203,6 @@ def test_a_batch_that_fits_the_cap_is_accepted(small, message_class, second, exp
     assert small.usage()[message_class] == expected
 
 
-@_t5b
 @pytest.mark.parametrize("message_class", _CAPPED)
 def test_a_batch_one_byte_over_the_cap_is_rejected(small, message_class):
     small.enqueue_batch([(message_class, _bytes(10)), (message_class, _bytes(10))])
@@ -1226,7 +1211,6 @@ def test_a_batch_one_byte_over_the_cap_is_rejected(small, message_class):
         small.enqueue(message_class, b"x")
 
 
-@_t5b
 @pytest.mark.parametrize("message_class", _CAPPED)
 def test_a_rejected_batch_writes_nothing_and_consumes_no_seq(small, message_class):
     first = small.enqueue(message_class, _bytes(10))
@@ -1244,7 +1228,6 @@ def test_a_rejected_batch_writes_nothing_and_consumes_no_seq(small, message_clas
     assert small.enqueue(message_class, b"x") == first + 1
 
 
-@_t5b
 @pytest.mark.parametrize("message_class", _CAPPED)
 def test_a_batch_that_never_fits_is_rejected_on_an_empty_queue(small, message_class):
     items = [(message_class, _bytes(10)), (message_class, _bytes(10)), (message_class, b"x")]
@@ -1256,7 +1239,6 @@ def test_a_batch_that_never_fits_is_rejected_on_an_empty_queue(small, message_cl
     assert small.usage() == _ZERO
 
 
-@_t5b
 @pytest.mark.parametrize("message_class", _CAPPED)
 def test_a_full_class_accepts_again_after_an_ack(small, message_class):
     seqs = small.enqueue_batch([(message_class, _bytes(10)), (message_class, _bytes(10))])
@@ -1269,7 +1251,6 @@ def test_a_full_class_accepts_again_after_an_ack(small, message_class):
     assert small.usage()[message_class] == 20
 
 
-@_t5b
 @pytest.mark.parametrize("message_class", _CAPPED)
 def test_a_rejected_alert_or_report_never_evicts_or_deletes_anything(small, message_class):
     small.enqueue_batch([(MessageClass.LOG, _bytes(10, 1)), (MessageClass.LOG, _bytes(10, 2))])
@@ -1283,7 +1264,6 @@ def test_a_rejected_alert_or_report_never_evicts_or_deletes_anything(small, mess
     assert small.drop_counters() == _no_drops()
 
 
-@_t5b
 def test_caps_are_independent_per_class(small):
     small.enqueue_batch([(MessageClass.REPORT, _bytes(10)), (MessageClass.REPORT, _bytes(10))])
     with pytest.raises(QueueFullError):
@@ -1308,7 +1288,6 @@ def test_an_empty_batch_is_accepted_on_a_full_class(small):
 # -- log admission (D13a, D15): evict the oldest queued logs, all in one commit.
 
 
-@_t5b
 def test_logs_that_fit_evict_nothing_and_count_nothing(small):
     small.enqueue_batch([(MessageClass.LOG, _bytes(10)), (MessageClass.LOG, _bytes(9))])
 
@@ -1316,7 +1295,6 @@ def test_logs_that_fit_evict_nothing_and_count_nothing(small):
     assert len(_rows(small)) == 2
 
 
-@_t5b
 def test_logs_that_reach_the_log_cap_exactly_evict_nothing(small):
     small.enqueue_batch([(MessageClass.LOG, _bytes(10)), (MessageClass.LOG, _bytes(5))])
     small.enqueue(MessageClass.LOG, _bytes(5))
@@ -1325,7 +1303,6 @@ def test_logs_that_reach_the_log_cap_exactly_evict_nothing(small):
     assert small.drop_counters() == _no_drops()
 
 
-@_t5b
 def test_one_byte_over_the_log_cap_evicts_the_oldest_log(small):
     seqs = small.enqueue_batch([(MessageClass.LOG, _bytes(5, i)) for i in range(4)])
 
@@ -1336,7 +1313,6 @@ def test_one_byte_over_the_log_cap_evicts_the_oldest_log(small):
     assert small.drop_counters() == DropCounters(logs_dropped=1, log_bytes_dropped=5)
 
 
-@_t5b
 def test_eviction_removes_exactly_as_many_logs_as_needed(small):
     seqs = small.enqueue_batch([(MessageClass.LOG, _bytes(4, i)) for i in range(5)])
 
@@ -1349,7 +1325,17 @@ def test_eviction_removes_exactly_as_many_logs_as_needed(small):
     assert small.drop_counters() == DropCounters(logs_dropped=3, log_bytes_dropped=12)
 
 
-@_t5b
+def test_a_victim_that_frees_exactly_the_needed_bytes_is_the_last_one(small):
+    seqs = small.enqueue_batch([(MessageClass.LOG, _bytes(10, i)) for i in range(2)])
+
+    # 20 queued, 10 incoming: exactly 10 bytes must go. The first log frees
+    # exactly that, so the second (older than the incoming batch) must stay.
+    new = small.enqueue(MessageClass.LOG, _bytes(10, 5))
+
+    assert [row[0] for row in _rows(small)] == [seqs[1], new]
+    assert small.drop_counters() == DropCounters(logs_dropped=1, log_bytes_dropped=10)
+
+
 def test_eviction_goes_by_seq_not_by_size(small):
     seqs = small.enqueue_batch(
         [(MessageClass.LOG, _bytes(10, 0))]
@@ -1366,7 +1352,6 @@ def test_eviction_goes_by_seq_not_by_size(small):
     assert small.drop_counters() == DropCounters(logs_dropped=1, log_bytes_dropped=10)
 
 
-@_t5b
 def test_eviction_never_touches_alerts_or_reports_even_when_older(small):
     alert = small.enqueue(MessageClass.ALERT, _bytes(10))
     report = small.enqueue(MessageClass.REPORT, _bytes(10))
@@ -1382,7 +1367,6 @@ def test_eviction_never_touches_alerts_or_reports_even_when_older(small):
     assert small.drop_counters() == DropCounters(logs_dropped=1, log_bytes_dropped=10)
 
 
-@_t5b
 def test_the_incoming_log_batch_is_never_evicted_to_make_room_for_itself(small):
     old = small.enqueue_batch([(MessageClass.LOG, _bytes(10, 0)), (MessageClass.LOG, _bytes(10, 1))])
 
@@ -1394,7 +1378,6 @@ def test_the_incoming_log_batch_is_never_evicted_to_make_room_for_itself(small):
     assert small.drop_counters() == DropCounters(logs_dropped=2, log_bytes_dropped=20)
 
 
-@_t5b
 def test_a_log_batch_larger_than_the_log_cap_is_rejected_and_evicts_nothing(small):
     small.enqueue_batch([(MessageClass.LOG, _bytes(10, 0)), (MessageClass.LOG, _bytes(5, 1))])
     before = _snapshot(small)
@@ -1409,7 +1392,6 @@ def test_a_log_batch_larger_than_the_log_cap_is_rejected_and_evicts_nothing(smal
     assert info.value.requested_bytes > info.value.cap_bytes
 
 
-@_t5b
 def test_a_log_batch_exactly_the_size_of_the_cap_is_accepted(small):
     small.enqueue(MessageClass.LOG, _bytes(10, 0))
 
@@ -1419,7 +1401,6 @@ def test_a_log_batch_exactly_the_size_of_the_cap_is_accepted(small):
     assert small.drop_counters() == DropCounters(logs_dropped=1, log_bytes_dropped=10)
 
 
-@_t5b
 def test_drop_counters_accumulate_across_evictions(small):
     small.enqueue_batch([(MessageClass.LOG, _bytes(10, 0)), (MessageClass.LOG, _bytes(10, 1))])
     small.enqueue(MessageClass.LOG, _bytes(10, 2))
@@ -1428,7 +1409,6 @@ def test_drop_counters_accumulate_across_evictions(small):
     assert small.drop_counters() == DropCounters(logs_dropped=2, log_bytes_dropped=20)
 
 
-@_t5b
 def test_drop_counters_and_usage_survive_close_and_reopen(db_path, clock):
     with SqliteQueue(db_path, clock, config=_small_config()) as q:
         q.enqueue_batch([(MessageClass.LOG, _bytes(10, 0)), (MessageClass.LOG, _bytes(10, 1))])
@@ -1443,7 +1423,6 @@ def test_drop_counters_and_usage_survive_close_and_reopen(db_path, clock):
         assert q.drop_counters() == DropCounters(logs_dropped=2, log_bytes_dropped=20)
 
 
-@_t5b
 def test_ack_does_not_touch_the_drop_counters(small):
     seqs = small.enqueue_batch([(MessageClass.LOG, _bytes(10, 0)), (MessageClass.LOG, _bytes(10, 1))])
     new = small.enqueue(MessageClass.LOG, _bytes(10, 2))  # evicts seqs[0]
@@ -1455,7 +1434,6 @@ def test_ack_does_not_touch_the_drop_counters(small):
     assert small.drop_counters() == before == DropCounters(1, 10)
 
 
-@_t5b
 def test_a_fresh_queue_starts_the_counters_at_zero(small):
     assert small.drop_counters() == _no_drops()
 
@@ -1468,7 +1446,6 @@ def _evicting_setup(q):
     return _snapshot(q)
 
 
-@_t5b
 def test_a_failed_commit_of_an_evicting_batch_restores_rows_usage_and_counters(small):
     before = _evicting_setup(small)
     real = small._conn
@@ -1498,7 +1475,6 @@ class _FailsOnCounterUpdate:
         return getattr(self._conn, name)
 
 
-@_t5b
 def test_a_failed_counter_update_leaves_the_evicted_logs_in_place(small):
     before = _evicting_setup(small)
     real = small._conn
@@ -1536,7 +1512,6 @@ class _FailsOnLastRow:
         return self.inner.boottime_ns()
 
 
-@_t5b
 def test_a_failure_while_inserting_after_eviction_restores_everything(small):
     before = _evicting_setup(small)
     small._clock = _FailsOnLastRow(small._clock, fail_on_call=2)  # second row of the batch
@@ -1548,7 +1523,6 @@ def test_a_failure_while_inserting_after_eviction_restores_everything(small):
     assert _snapshot(small) == before
 
 
-@_t5b
 def test_the_queue_still_works_after_a_failed_evicting_batch(small):
     _evicting_setup(small)
     real = small._conn
@@ -1565,7 +1539,6 @@ def test_the_queue_still_works_after_a_failed_evicting_batch(small):
 # -- model-based invariant: rows, usage and counters agree after every outcome.
 
 
-@_t5b
 @pytest.mark.parametrize("seed", range(5))
 def test_rows_usage_and_counters_agree_with_a_model_after_every_operation(db_path, clock, seed):
     rng = random.Random(seed)
@@ -1617,7 +1590,6 @@ def test_rows_usage_and_counters_agree_with_a_model_after_every_operation(db_pat
 # -- queue_epoch (D13b)
 
 
-@_t5b
 def test_the_epoch_is_a_uuid4_string(small):
     parsed = uuid.UUID(small.queue_epoch)
 
@@ -1625,7 +1597,6 @@ def test_the_epoch_is_a_uuid4_string(small):
     assert small.queue_epoch == str(parsed)
 
 
-@_t5b
 def test_the_epoch_is_stable_across_reopens(db_path, clock):
     with SqliteQueue(db_path, clock) as q:
         first = q.queue_epoch
@@ -1635,13 +1606,11 @@ def test_the_epoch_is_stable_across_reopens(db_path, clock):
             assert q.queue_epoch == first
 
 
-@_t5b
 def test_a_new_database_gets_a_different_epoch(tmp_path, clock):
     with SqliteQueue(tmp_path / "a.db", clock) as a, SqliteQueue(tmp_path / "b.db", clock) as b:
         assert a.queue_epoch != b.queue_epoch
 
 
-@_t5b
 def test_the_epoch_does_not_change_with_traffic_eviction_or_ack(db_path, clock):
     with SqliteQueue(db_path, clock, config=_small_config()) as q:
         epoch = q.queue_epoch
@@ -1651,7 +1620,6 @@ def test_the_epoch_does_not_change_with_traffic_eviction_or_ack(db_path, clock):
         assert q.queue_epoch == epoch
 
 
-@_t5b
 def test_queue_meta_holds_exactly_one_row(db_path, clock):
     with SqliteQueue(db_path, clock) as q:
         q.enqueue(MessageClass.LOG, b"x")
@@ -1686,7 +1654,6 @@ def _make_t5a_db(db_path):
     conn.close()
 
 
-@_t5b
 def test_a_database_from_before_queue_meta_is_upgraded_with_a_new_epoch(db_path, clock):
     # A pre-epoch database is a NEW series from the cloud's point of view: it
     # has no identity and no loss history, so it gets a fresh epoch and zeroed
@@ -1706,7 +1673,6 @@ def test_a_database_from_before_queue_meta_is_upgraded_with_a_new_epoch(db_path,
         assert q.queue_epoch == epoch
 
 
-@_t5b
 def test_reopening_an_upgraded_database_issues_no_write_statement(
     db_path, clock, instrument_connect
 ):
@@ -1732,7 +1698,6 @@ def test_reopening_an_upgraded_database_issues_no_write_statement(
 # nothing.
 
 
-@_t5b
 def test_a_healthy_open_that_reads_the_epoch_and_counters_issues_no_write(
     db_path, clock, instrument_connect
 ):
@@ -1754,7 +1719,6 @@ def test_a_healthy_open_that_reads_the_epoch_and_counters_issues_no_write(
     assert writes == []
 
 
-@_t5b
 def test_a_healthy_database_opens_and_is_readable_when_every_write_fails(
     db_path, clock, instrument_connect
 ):
@@ -1791,7 +1755,6 @@ class _InterleaveBeforeBegin:
         return getattr(self._conn, name)
 
 
-@_t5b
 @pytest.mark.parametrize("message_class", _CAPPED)
 def test_a_commit_between_the_cap_check_and_the_write_lock_cannot_overflow(
     db_path, clock, message_class
@@ -1817,3 +1780,28 @@ def test_a_commit_between_the_cap_check_and_the_write_lock_cannot_overflow(
         assert not real.in_transaction
         assert a.usage()[message_class] == b.usage()[message_class] == 12
         assert len(_rows(a)) == 2
+
+
+def test_the_epoch_is_created_with_the_database_not_on_first_read(
+    db_path, clock, instrument_connect
+):
+    # A database created and closed without anyone reading the epoch must
+    # already hold it: a later open on a full disk cannot create it (D4).
+    with SqliteQueue(db_path, clock) as q:
+        q.enqueue(MessageClass.LOG, b"x")
+    instrument_connect(authorizer=_deny_writes)
+
+    with SqliteQueue(db_path, clock) as q:
+        assert uuid.UUID(q.queue_epoch).version == 4
+        assert q.drop_counters() == _no_drops()
+
+
+def test_a_zero_byte_log_ahead_of_the_threshold_is_evicted_and_counted(small):
+    # Strictly oldest first: age decides, not size. An empty log (allowed, D9)
+    # in front of the victims goes first and counts as a dropped message.
+    seqs = small.enqueue_batch([(MessageClass.LOG, b""), (MessageClass.LOG, _bytes(10, 1))])
+    small.enqueue(MessageClass.LOG, _bytes(10, 2))
+    small.enqueue(MessageClass.LOG, _bytes(5, 3))  # 20 + 5 > 20: 5 bytes must go
+
+    assert seqs[0] not in [row[0] for row in _rows(small)]
+    assert small.drop_counters() == DropCounters(logs_dropped=2, log_bytes_dropped=10)

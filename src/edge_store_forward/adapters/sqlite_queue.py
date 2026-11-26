@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import uuid
 from dataclasses import dataclass
 from typing import Callable, Collection, Iterable, Mapping, Sequence
 
@@ -36,9 +37,15 @@ CREATE TABLE IF NOT EXISTS class_usage (
     message_class INTEGER PRIMARY KEY,
     bytes INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS queue_meta (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    queue_epoch TEXT NOT NULL,
+    logs_dropped INTEGER NOT NULL,
+    log_bytes_dropped INTEGER NOT NULL
+);
 """
 
-_SCHEMA_OBJECTS = {"messages", "idx_messages_class_seq", "class_usage"}
+_SCHEMA_OBJECTS = {"messages", "idx_messages_class_seq", "class_usage", "queue_meta"}
 
 _INSERT = (
     "INSERT INTO messages "
@@ -136,7 +143,38 @@ class SqliteQueue:
         }
         if not _SCHEMA_OBJECTS <= present:
             self._conn.executescript(_SCHEMA)
+        self._epoch = self._load_or_create_epoch()
         self._verify_usage()
+
+    def _load_or_create_epoch(self) -> str:
+        """Read the queue_meta row; create it only when it is missing (D13b).
+
+        The row is missing only on a new database or one created before
+        queue_meta existed: that is a new series for the cloud (new epoch,
+        counters at zero). A healthy open takes the read path and writes
+        nothing (D4).
+        """
+        row = self._conn.execute(
+            "SELECT queue_epoch FROM queue_meta WHERE id = 1"
+        ).fetchone()
+        if row is not None:
+            return row[0]
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            # OR IGNORE: another process may have created the row meanwhile.
+            self._conn.execute(
+                "INSERT OR IGNORE INTO queue_meta "
+                "(id, queue_epoch, logs_dropped, log_bytes_dropped) VALUES (1, ?, 0, 0)",
+                (str(uuid.uuid4()),),
+            )
+            row = self._conn.execute(
+                "SELECT queue_epoch FROM queue_meta WHERE id = 1"
+            ).fetchone()
+            self._conn.execute("COMMIT")
+        except BaseException:
+            self._rollback_if_open()
+            raise
+        return row[0]
 
     def _verify_usage(self) -> None:
         """Check class_usage against the stored payloads; repair only if needed.
@@ -237,15 +275,19 @@ class SqliteQueue:
         seqs: list[int] = []
         self._conn.execute("BEGIN IMMEDIATE")
         try:
-            # RED stub (T5b): cap enforcement (D11, D14, D15) is not
-            # implemented. It must run here, under the write lock: checking
-            # before BEGIN would let another connection fill the class in
-            # between. A batch that does not fit raises NotImplementedError
-            # (the rollback below undoes the transaction) instead of
-            # QueueFullError / evicting logs.
+            # Admission runs here, under the write lock: checking before BEGIN
+            # would let another connection fill the class in between. Raising
+            # rolls back, so a rejected batch writes nothing and consumes no seq.
             incoming = sum(len(payload) for _, payload in items)
-            if self.usage()[first_class] + incoming > self._cap_for(first_class):
-                raise NotImplementedError("T5b: cap enforcement")
+            used = self.usage()[first_class]
+            cap = self._cap_for(first_class)
+            # A batch bigger than the whole cap can never fit. Otherwise logs
+            # make room by evicting the oldest queued logs; alerts and reports
+            # are rejected whole (D14, D15).
+            overflow = used + incoming - cap
+            if incoming > cap or (overflow > 0 and first_class is not MessageClass.LOG):
+                raise QueueFullError(first_class, incoming, used, cap)
+            freed = self._evict_oldest_logs(overflow)
             for message_class, payload in items:
                 cursor = self._conn.execute(
                     _INSERT,
@@ -259,7 +301,7 @@ class SqliteQueue:
                     ),
                 )
                 seqs.append(cursor.lastrowid)
-            self._add_usage(first_class, sum(len(payload) for _, payload in items))
+            self._add_usage(first_class, incoming - freed)
             # COMMIT inside the try: it can fail too (disk full, busy), and a
             # failed COMMIT may leave the transaction open, which would block
             # every later BEGIN on this connection.
@@ -276,13 +318,56 @@ class SqliteQueue:
             MessageClass.LOG: self._config.log_cap_bytes,
         }[message_class]
 
+    def _evict_oldest_logs(self, needed: int) -> int:
+        """Delete the oldest queued logs (by seq) until at least `needed` bytes
+        are freed; count them as dropped. Runs inside the caller's transaction
+        (D13a, D15). Returns the bytes freed; the caller adjusts class_usage.
+
+        Memory is O(1): one pass over the logs in seq order (the
+        idx_messages_class_seq index) that keeps only the running count, bytes
+        and the last seq, stops as soon as `needed` is reached, then one
+        set-based DELETE up to that seq. Strictly oldest first: a 0-byte log
+        ahead of the threshold is evicted and counted too (intended: the rule
+        is by age, not by size).
+        """
+        if needed <= 0:
+            return 0
+        count = freed = 0
+        last_seq = None
+        cursor = self._conn.execute(
+            "SELECT seq, LENGTH(payload) FROM messages "
+            "WHERE message_class = ? ORDER BY seq",
+            (int(MessageClass.LOG),),
+        )
+        try:
+            for seq, size in cursor:
+                if freed >= needed:
+                    break
+                count += 1
+                freed += size
+                last_seq = seq
+        finally:
+            cursor.close()
+        if last_seq is None:
+            return 0
+        self._conn.execute(
+            "DELETE FROM messages WHERE message_class = ? AND seq <= ?",
+            (int(MessageClass.LOG), last_seq),
+        )
+        self._conn.execute(
+            "UPDATE queue_meta SET logs_dropped = logs_dropped + ?, "
+            "log_bytes_dropped = log_bytes_dropped + ? WHERE id = 1",
+            (count, freed),
+        )
+        return freed
+
     @property
     def queue_epoch(self) -> str:
         """uuid4 string created once with the database and reused on every open
         (D13b). A database created before queue_meta existed is upgraded on
         open and receives a NEW epoch: to the cloud it is a new series, since
         the counters start at zero. A healthy open issues no write."""
-        raise NotImplementedError("T5b: queue_epoch")
+        return self._epoch
 
     def drop_counters(self) -> DropCounters:
         """Cumulative logs_dropped and log_bytes_dropped (D13a).
@@ -290,7 +375,10 @@ class SqliteQueue:
         Persistent and monotonic: updated in the same transaction as the
         eviction, survive reopen, never touched by ack (delivery is not loss).
         """
-        raise NotImplementedError("T5b: drop counters")
+        logs, size = self._conn.execute(
+            "SELECT logs_dropped, log_bytes_dropped FROM queue_meta WHERE id = 1"
+        ).fetchone()
+        return DropCounters(logs_dropped=logs, log_bytes_dropped=size)
 
     def _rollback_if_open(self) -> None:
         if not self._conn.in_transaction:

@@ -26,14 +26,19 @@ that implements it lands. Index:
 | D0 | The fake broker is the primary test target; the real IoT Core adapter is optional. |
 | D1 | Delivery boundary is the MQTT QoS 1 PUBACK: a message is deleted when the broker accepts it. |
 | D2 | Two controls: a token bucket for rate, and a persistent billing-period budget for volume, with a reserve for alerts. |
-| D3 | No-loss is a per-class contract: alerts and accepted reports are never dropped; logs are best-effort and every drop is counted. |
-| D4 | A full disk is a rejection, never a crash loop; old logs are purged to admit an alert. |
+| D3 | No-loss is a per-class contract, and "accepted" (enqueue returned) is the commitment: an accepted alert or report is never deleted before delivery (the PUBACK, D1); admission can be rejected; logs are best-effort and every drop is counted. |
+| D4 | A full disk is a rejection, never a crash loop; old logs are purged to admit an alert. Not built yet: today only the part the queue controls is in place (see the D4 note below). |
 | D5 | Free disk space travels in the periodic report, with a threshold alert on the device. |
 | D6 | SQLite in WAL mode with `synchronous=FULL`; writes are batched to bound fsyncs. |
 | D7 | Strict priority with an every-N rule so logs are never starved. |
 | D8 | Durations use the monotonic clock; the wall clock is only for dates; order comes from a sequence number. |
 | D9 | AWS IoT Core quotas bound the configuration: 128 KB payload, publish rate, in-flight window. The payload ceiling is enforced at enqueue; rate and in-flight limits land in later tasks. |
 | D10 | Compression is out of scope. |
+| D11 | Capacity is an independent byte cap per class (alerts, reports, logs). |
+| D12 | Queued bytes per class are a maintained running total, verified at open. |
+| D13 | Two persistent, never-reset log-loss counters, plus a `queue_epoch` that identifies the queue. |
+| D14 | An accepted alert is never deleted before delivery (the PUBACK, D1); admission of a new alert can be rejected. |
+| D15 | A batch is admitted all or nothing, and a batch holds a single class. |
 
 ### D1: the delivery boundary is the PUBACK
 
@@ -41,7 +46,10 @@ A message is deleted from the queue only after the broker acknowledges it
 (MQTT QoS 1 PUBACK). Delivery is at-least-once: if the link drops after the
 broker accepted a message but before the PUBACK arrives, the message is sent
 again. Duplicates are possible, so every message keeps its `seq`, which is the
-dedupe id for the consumer (`(device_id, seq)`).
+dedupe id for the consumer. The full dedupe id is `(device_id, queue_epoch, seq)`;
+see D13 for why `queue_epoch` is part of it. The forwarder will stamp that id on
+each message at publish time; the forwarder is a later task and does not exist
+yet. The queue provides `seq` and `queue_epoch` today.
 
 PUBACK means the broker accepted the message, not that the cloud processed it.
 Durability after that point is the cloud's job (rule error actions and an
@@ -86,8 +94,9 @@ What the code provides today: `enqueue_batch` writes a batch in one
 transaction, and `ack` deletes a batch in one transaction. The policy that
 uses them (logs and reports enqueued in batches, an alert written alone and
 immediately with its own fsync) belongs to the callers and lands in later
-tasks; `enqueue_batch` only enforces that a batch holds a single class (a
-mixed batch raises `ValueError` and writes nothing). No claim about disk wear
+tasks; `enqueue_batch` enforces that a batch holds a single class (a mixed
+batch raises `ValueError` and writes nothing) and admits it against its class
+cap (D11, D15). No claim about disk wear
 is made without a measurement.
 
 Rejected: `synchronous=NORMAL`, for the durability reason above.
@@ -111,15 +120,14 @@ built and raises `ConfigError` otherwise. What is enforced:
 - `starvation_every_n`: at least 1; no upper bound.
 - `alert_cap_bytes`, `report_cap_bytes`, `log_cap_bytes`: positive, and not
   below `max_message_bytes` (a smaller cap could never admit a maximum-size
-  message). These are validated but not enforced yet.
+  message). They are enforced at enqueue (D11).
 - All values must be integers; booleans are rejected.
 
 At runtime, the payload ceiling is enforced at enqueue: `SqliteQueue` raises
 `PayloadTooLargeError` for a payload above `max_message_bytes` and rejects the
 whole batch, writing nothing (`test_a_payload_over_the_ceiling_is_rejected_and_nothing_is_written`,
 `test_one_oversize_item_rejects_the_whole_batch`). Nothing limits the publish
-rate or caps the in-flight window yet (rate limiter and forwarder tasks), and
-the per-class byte caps are not enforced yet (overflow task). Whether the broker
+rate or caps the in-flight window yet (rate limiter and forwarder tasks). Whether the broker
 still sends a PUBACK for a publish it discards for rate is undocumented, so
 staying under the quota is the defense.
 
@@ -129,3 +137,189 @@ link is far slower than that, so a limiter for it would never engage.
 Tests: `tests/test_config.py` (`test_out_of_range_values_are_rejected`,
 `test_boundary_values_are_accepted`, `test_non_integer_values_are_rejected`,
 `test_a_cap_below_max_message_bytes_is_rejected`).
+
+### D3 and D14: what "accepted" guarantees
+
+No-loss is a contract per class, and the commitment starts when `enqueue` or
+`enqueue_batch` returns ("accepted"). After that:
+
+- Alerts: an accepted alert is never deleted by the queue before it is
+  delivered (the PUBACK, D1, is what `ack` acts on). Admitting a *new*
+  alert can be rejected, when the alert cap (D11) is exhausted, and the
+  rejection reaches the producer as an explicit `QueueFullError`. The first
+  wording, "alerts are never dropped", promised more than the alert cap and a
+  shared disk allow, so the guarantee sits on "accepted", the same boundary
+  reports use.
+- Reports: never deleted before delivery (D1) once accepted. If there is no room, enqueue rejects
+  the batch (backpressure to the producer).
+- Logs: best-effort. They have a capped share of the queue, the oldest are
+  dropped first, and every drop is counted (D13), so loss is known, never
+  silent.
+
+Not built yet: the emergency purge of old logs to admit an alert when the disk
+itself is full (D4), and the periodic report that carries the counters to the
+cloud.
+
+Rejected: "alerts are never dropped" as an unconditional promise (see above).
+
+Code: `SqliteQueue.enqueue_batch`, `QueueFullError`. `QueueFullError` is not a
+`ValueError` on purpose: `PayloadTooLargeError` and the mixed-class `ValueError`
+mean the caller built an invalid batch that can never work, while a full queue
+is backpressure that can clear once the forwarder drains it. Tests:
+`test_queue_full_is_not_a_value_error`,
+`test_a_batch_one_byte_over_the_cap_is_rejected`,
+`test_a_rejected_alert_or_report_never_evicts_or_deletes_anything`.
+
+### D11: independent byte caps per class
+
+Each class has its own cap in bytes of payload: `alert_cap_bytes`,
+`report_cap_bytes`, `log_cap_bytes` (defaults 1 MB, 256 MB, 64 MB). The defaults
+are hypotheses, not measurements. Bytes, not rows, because payloads range from
+a few bytes to 128 KB, so a row cap does not bound disk (10,000 rows can be
+1 MB or 1.3 GB), and D2 already counts bytes. The sum of the caps bounds queued
+payload, not the exact size of the SQLite file.
+
+Rejected: one shared total with an alert floor and a log cap inside it. The
+caps sum to about 321 MB on a 64 GB eMMC, so the space a separate cap wastes is
+irrelevant, while a shared pool adds interacting numbers and an open policy
+(evict logs to admit reports, or reject reports) that no storage constraint
+justifies. Separate caps also give alerts a reserve by construction.
+
+Code: `Config` and `SqliteQueue._cap_for`. Tests:
+`test_caps_are_independent_per_class`,
+`test_a_batch_that_fits_the_cap_is_accepted` (a batch reaching the cap exactly
+is accepted).
+
+### D12: usage accounting
+
+The queue keeps a running total of payload bytes per class in the
+`class_usage` table. It is updated inside the same transaction as enqueue, ack
+and eviction, so it costs extra page writes but no extra commit or fsync (D6).
+It counts payload bytes only (`LENGTH(payload)`): exact and stable, the same
+measure as the 128 KB ceiling (D9). Row, index, page and WAL overhead varies,
+and counting it would be false precision; the physical disk is D4 and D5.
+`usage()` reads it. It does not use `ack_hook`, which stays reserved for the
+budget (D2); the usage total is an internal invariant of the queue.
+
+At open, the total is verified against `SUM(LENGTH(payload))` and repaired only
+if rows are missing or differ (a bug or a manual edit). Open-time cost: every
+open does a read-only scan of all payloads, so startup latency grows with queue
+size. Only inconsistent usage takes the write lock (`BEGIN IMMEDIATE`) and
+repairs. That is acceptable for a device process that owns its queue. The
+repair is conditional on purpose: an unconditional rewrite needs WAL space, so
+a healthy database on a disk that filled later could never open again, which is
+a crash loop (D4).
+
+Rejected: `SUM` per admission (it scans the payloads of the class on every
+enqueue, and `idx_messages_class_seq` does not carry the length), and payload
+plus an estimated per-row overhead (an invented number).
+
+Code: `SqliteQueue._verify_usage`, `usage`. Tests:
+`test_usage_always_equals_the_sum_of_the_stored_payloads`,
+`test_corrupted_usage_is_rebuilt_when_the_queue_is_opened`,
+`test_reopening_a_healthy_database_issues_no_write_statement`,
+`test_rows_usage_and_counters_agree_with_a_model_after_every_operation`.
+
+### D15: batches are admitted all or nothing
+
+`enqueue_batch` admits a batch as one unit against its class cap, in one
+transaction and one fsync, and the cap check runs inside that transaction
+(`BEGIN IMMEDIATE`), so another connection cannot fill the class between the
+check and the write.
+
+- Alerts and reports: if the whole batch does not fit, it is rejected with
+  `QueueFullError`, nothing is written and no seq is consumed. The producer
+  decides: retry, send a smaller batch, or wait.
+- Logs: the oldest logs already in the queue are evicted, by seq, until the
+  batch fits, in the same transaction, and counted (D13). A log batch larger
+  than the log cap on its own is rejected, with nothing evicted. Messages of
+  the incoming batch are never evicted to make room for the same batch.
+- Mixed-class batches are forbidden (`ValueError`). With a mixed batch the rule
+  is ambiguous (reports that do not fit next to logs that would), and callers
+  already batch per class (D6).
+
+Rejected: partial acceptance. It uses more space, but the producer would have to
+handle a mixed result and retry part of a batch, and a half-written report batch
+is meaningless. Also rejected: allowing mixed batches and rejecting all on any
+class failure (the error must name the class, and fitting logs would be lost
+because of the reports).
+
+Tests: `test_a_rejected_batch_writes_nothing_and_consumes_no_seq`,
+`test_one_byte_over_the_log_cap_evicts_the_oldest_log`,
+`test_eviction_removes_exactly_as_many_logs_as_needed`,
+`test_eviction_goes_by_seq_not_by_size`,
+`test_the_incoming_log_batch_is_never_evicted_to_make_room_for_itself`,
+`test_a_log_batch_larger_than_the_log_cap_is_rejected_and_evicts_nothing`,
+`test_a_failed_commit_of_an_evicting_batch_restores_rows_usage_and_counters`,
+`test_a_commit_between_the_cap_check_and_the_write_lock_cannot_overflow`,
+`test_a_mixed_class_batch_is_rejected_and_nothing_is_written`.
+
+### D13: loss counters and the queue identity
+
+Two counters live in the `queue_meta` table: `logs_dropped` (messages) and
+`log_bytes_dropped` (payload bytes). They are persistent, only grow, and are
+never reset. They are updated in the same transaction as the eviction, so no
+extra commit or fsync is needed, and `ack` never touches them: an ack is a
+delivery, not a loss. `drop_counters()` reads them. Both exist because 100
+small logs and one 128 KB log are different losses (how many versus how much).
+The plan is for the periodic report to carry the cumulative totals and for the
+cloud to compute deltas, so a lost or duplicated report does not corrupt the
+count. That report is not built yet, and the cloud-side logic is described here
+only.
+
+`queue_epoch` is a uuid4 string generated once, when the database is created,
+and stored in the one row of `queue_meta`. Every open reuses it (`queue_epoch`
+property). A database created before `queue_meta` existed is upgraded when
+opened and gets a new epoch with counters at zero: to the cloud it is a new
+series. When the epoch changes (device replaced, database wiped or recreated)
+the cloud starts a new series instead of reading a negative delta.
+
+The epoch is also part of the dedupe id, because of a hazard. A recreated
+database restarts `AUTOINCREMENT` at 1, so deduping on `(device_id, seq)` would
+make the cloud discard new messages as duplicates of old ones: silent loss. The
+dedupe id is therefore `(device_id, queue_epoch, seq)`. The forwarder (later
+task) will stamp the epoch on every message it publishes, not only in the report.
+
+Rejected: an in-memory counter (a reboot before the report would make the loss
+silent); a counter reset on each report (a lost report would lose its number);
+`boot_id` as identity (it changes every reboot, while the counters survive
+reboots); `device_id` (it survives a database recreation); SQLite
+`application_id` (a 32-bit database-format id) and `user_version` (kept free for
+schema migrations), hence a `queue_meta` table.
+
+Not built yet: counters for rejected alerts and reports under a full disk
+(persisting them exactly while SQLite is full is itself a problem), and the
+emergency purge of logs for an alert (D4), which will also use the drop counters.
+
+Code: `SqliteQueue._evict_oldest_logs`, `_load_or_create_epoch`,
+`drop_counters`, `queue_epoch`. Tests:
+`test_drop_counters_and_usage_survive_close_and_reopen`,
+`test_ack_does_not_touch_the_drop_counters`,
+`test_a_failed_counter_update_leaves_the_evicted_logs_in_place`,
+`test_the_epoch_is_a_uuid4_string`, `test_the_epoch_is_stable_across_reopens`,
+`test_a_new_database_gets_a_different_epoch`,
+`test_a_database_from_before_queue_meta_is_upgraded_with_a_new_epoch`,
+`test_the_epoch_is_created_with_the_database_not_on_first_read`.
+
+### D4 note: what the queue guarantees about a full disk
+
+The queue cannot guarantee that *open* survives a full filesystem. In WAL mode,
+per the SQLite docs (not verified here), the last connection to close deletes
+the `-wal` and `-shm` files, so the next open must recreate them, which is below
+anything the queue controls. What the queue does guarantee: a healthy open
+issues no writes of its own (the usage check reads only, and the epoch and
+counters rows already exist). "Never a crash loop" has to be guaranteed one
+level up, in a later task: an open that fails because the disk is full becomes
+a retryable condition (backoff plus a signal), not a process exit. Also not
+built yet: the `SQLITE_FULL` handling on enqueue and the emergency purge.
+
+The tests prove only the queue's part: an authorizer that denies every write
+(`test_a_healthy_open_that_reads_the_epoch_and_counters_issues_no_write`,
+`test_a_healthy_database_opens_and_is_readable_when_every_write_fails`) and a
+genuine `SQLITE_FULL` raised through `PRAGMA max_page_count`
+(`test_a_healthy_database_opens_under_a_real_sqlite_full`). That pragma caps the
+main database file but not `-wal` and `-shm`, so it does not prove open survives
+a full filesystem. Under a genuine `SQLITE_FULL` the usage repair rewrites three
+small rows in place and succeeds (`test_usage_repair_under_a_real_sqlite_full_rewrites_in_place`);
+open fails with an explicit error only if the repair itself cannot write. Finer
+handling of drift together with a full disk is deferred to the same later task.
