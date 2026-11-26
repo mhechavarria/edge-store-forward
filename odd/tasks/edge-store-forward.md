@@ -54,9 +54,22 @@ review of the plan. Each task: RED -> GREEN -> REFACTOR, one work-unit commit.
 Route per task decided at start (inline by default; delegated writer when it
 touches 2+ non-trivial files).
 
-- [ ] T1 Scaffold: packaging, domain/ports/adapters layout, pytest, minimal README
+- [x] T1 Scaffold: packaging, domain/ports/adapters layout, pytest, minimal README
       decision index (not full D0-D10 prose yet), typed config model with validation.
-- [ ] T2 Time-boxed IoT Core QoS 1 spike (one publish); record the outcome only. (D0)
+      Route: inline. Done 2026-11-26: 65cce68 (chore), c04b6e0 (test, RED: 7 passed
+      11 xfailed), c52a45f (feat, GREEN: 18 passed); pushed. Mutants checked (bool
+      rejection, `>` vs `>=`, stub TypeError not hidden by xfail). Codex reviewed
+      twice; Mariano approved. Review assess (base 65cce68): medium, review_due false
+      (under_budget), stays pending in the slice; boundary remains 65cce68.
+- [x] T2 Time-boxed IoT Core QoS 1 spike (one publish); record the outcome only. (D0)
+      Done 2026-11-26, well before the Sun 29 cut-off: CONNACK Success, PUBACK mid=1
+      on esf/spike/hello, 89-byte payload, rtt 38 ms (eu-central-1, from Spain).
+      Script: spikes/iot_core_publish.py (paho-mqtt 2.2.0, installed isolated with
+      pip --target, not a project dependency). AWS side, run as IAM user esf-dev
+      (not root; scoped to IoT in eu-central-1): thing esf-spike-device, one ACTIVE
+      certificate, policy esf-spike-policy (Connect only as client esf-spike-device,
+      Publish only on esf/spike/*). Keys and Amazon Root CA 1 live OUTSIDE the repo
+      (~/.config/esf-spike, 0600). Outcome: the real adapter (T18) is viable.
 - [ ] T3 Revisit D6 first. SQLite queue schema (seq, class, payload, created_at,
       clock_synced, boot_id, boottime_ns), WAL + synchronous=FULL, restart
       durability, single and batch enqueue. (D6, D8)
@@ -199,7 +212,7 @@ Reviewed point by point after a Codex critique. Confirmed decisions:
   Default `ask-on-risk`; solo repo, PR slicing not decided.
 - Commits: user rule is no auto-commit; ask before committing each work unit.
   Remote: private GitHub repo mhechavarria/edge-store-forward (created 2026-11-26,
-  origin set, empty). After each approved commit, push to origin (user request).
+  origin set; first push 2026-11-26 with the T1 commits). After each approved commit, push to origin (user request).
   Keep private: this doc names the interview; clean it before any visibility change.
   Pre-commit gate (user rule, 2026-11-26): before EVERY commit, a Codex review of
   the pending change AND Mariano's own review; findings resolved before committing.
