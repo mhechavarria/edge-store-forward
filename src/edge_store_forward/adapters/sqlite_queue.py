@@ -41,29 +41,112 @@ _INSERT = (
 
 class SqliteQueue:
     def __init__(self, path: str | os.PathLike, clock: DeviceClock) -> None:
-        raise NotImplementedError
+        self._clock = clock
+        # isolation_level=None: autocommit, so transactions are explicit below.
+        self._conn = sqlite3.connect(os.fspath(path), isolation_level=None)
+        try:
+            self._configure()
+        except BaseException:
+            self._conn.close()
+            raise
+
+    def _configure(self) -> None:
+        mode = self._conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+        if str(mode).lower() != "wal":
+            raise RuntimeError(f"could not enable WAL journal mode (got {mode!r})")
+        self._conn.execute("PRAGMA synchronous=FULL")
+        if self._conn.execute("PRAGMA synchronous").fetchone()[0] != 2:
+            raise RuntimeError("could not set synchronous=FULL")
+        self._conn.executescript(_SCHEMA)
 
     def enqueue(self, message_class: MessageClass, payload: bytes) -> int:
         """Persist one message in its own transaction and return its seq."""
-        raise NotImplementedError
+        return self.enqueue_batch([(message_class, payload)])[0]
 
     def enqueue_batch(
         self, items: Sequence[tuple[MessageClass, bytes]]
     ) -> list[int]:
         """Persist all items in one transaction (one fsync); all or nothing."""
-        raise NotImplementedError
+        items = list(items)
+        for message_class, payload in items:
+            _validate(message_class, payload)
+        if not items:
+            return []
+        seqs: list[int] = []
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            for message_class, payload in items:
+                cursor = self._conn.execute(
+                    _INSERT,
+                    (
+                        int(message_class),
+                        payload,
+                        self._clock.wall_time(),
+                        int(self._clock.clock_synced()),
+                        self._clock.boot_id(),
+                        self._clock.boottime_ns(),
+                    ),
+                )
+                seqs.append(cursor.lastrowid)
+            # COMMIT inside the try: it can fail too (disk full, busy), and a
+            # failed COMMIT may leave the transaction open, which would block
+            # every later BEGIN on this connection.
+            self._conn.execute("COMMIT")
+        except BaseException:
+            self._rollback_if_open()
+            raise
+        return seqs
+
+    def _rollback_if_open(self) -> None:
+        if not self._conn.in_transaction:
+            return
+        try:
+            self._conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            # Keep the original exception; this one would only hide it.
+            pass
 
     def get(self, seq: int) -> StoredMessage | None:
-        raise NotImplementedError
+        row = self._conn.execute(
+            "SELECT seq, message_class, payload, created_at, clock_synced, "
+            "boot_id, boottime_ns FROM messages WHERE seq = ?",
+            (seq,),
+        ).fetchone()
+        if row is None:
+            return None
+        return StoredMessage(
+            seq=row[0],
+            message_class=MessageClass(row[1]),
+            payload=bytes(row[2]),
+            created_at=row[3],
+            clock_synced=bool(row[4]),
+            boot_id=row[5],
+            boottime_ns=row[6],
+        )
 
     def count_by_class(self) -> dict[MessageClass, int]:
-        raise NotImplementedError
+        counts = {message_class: 0 for message_class in MessageClass}
+        rows = self._conn.execute(
+            "SELECT message_class, COUNT(*) FROM messages GROUP BY message_class"
+        )
+        for value, count in rows:
+            counts[MessageClass(value)] = count
+        return counts
 
     def close(self) -> None:
-        raise NotImplementedError
+        self._conn.close()
 
     def __enter__(self) -> SqliteQueue:
-        raise NotImplementedError
+        return self
 
     def __exit__(self, *exc_info: object) -> None:
-        raise NotImplementedError
+        self.close()
+
+
+def _validate(message_class: object, payload: object) -> None:
+    if not isinstance(message_class, MessageClass):
+        raise TypeError(
+            f"message_class must be a MessageClass, got {type(message_class).__name__}"
+        )
+    if not isinstance(payload, bytes):
+        raise TypeError(f"payload must be bytes, got {type(payload).__name__}")

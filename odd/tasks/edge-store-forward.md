@@ -70,9 +70,15 @@ touches 2+ non-trivial files).
       certificate, policy esf-spike-policy (Connect only as client esf-spike-device,
       Publish only on esf/spike/*). Keys and Amazon Root CA 1 live OUTSIDE the repo
       (~/.config/esf-spike, 0600). Outcome: the real adapter (T18) is viable.
-- [ ] T3 Revisit D6 first. SQLite queue schema (seq, class, payload, created_at,
+- [x] T3 Revisit D6 first. SQLite queue schema (seq, class, payload, created_at,
       clock_synced, boot_id, boottime_ns), WAL + synchronous=FULL, restart
       durability, single and batch enqueue. (D6, D8)
+      Route: delegated writer (4 non-trivial files). Done 2026-11-26: RED 18 passed
+      28 xfailed, GREEN 46 passed. seq uses AUTOINCREMENT (never reused: it is the
+      dedupe id). Pragmas verified by readback at open. 8 mutants all caught.
+      Codex found that a failed COMMIT (disk full / busy) left the transaction
+      open and blocked every later enqueue; reproduced RED, fixed (COMMIT inside
+      the try, rollback only if still in a transaction).
 - [ ] T4 Queue selection and atomic batch ack, with an extension point for budget
       accounting in the same transaction. (D1, D2, D6)
 - [ ] T5 Admission contracts: 128 KB ceiling on the serialized payload, class
@@ -95,6 +101,9 @@ touches 2+ non-trivial files).
       in-memory counters snapshot (no logging framework, no metrics backend).
 - [ ] T17 End-to-end acceptance and failure tests.
 - [ ] T18 Optional real IoT Core adapter (depends on T2 outcome). (D0)
+- [ ] T18b Theory-vs-implementation walkthrough with Mariano before the demo (user
+      request 2026-11-26): every decision D0-D10, the code that implements it, the
+      test that proves it, and any drift between the two. Not cuttable.
 - [ ] T19 README final pass (every decision with its rejected alternative) and a
       rehearsed demo script.
 - [ ] T20 Optional TUI adapter over the simulator (never in domain or acceptance
@@ -143,7 +152,7 @@ Reviewed point by point after a Codex critique. Confirmed decisions:
   batches together with the D2 counter. Alerts are written alone and immediately,
   with their own fsync. No wear-reduction claim without a measurement (fsyncs per
   1000 messages with and without batching, if time allows).
-  **REVISIT: Mariano wants to review D6 again before it is implemented.**
+  REVISIT closed 2026-11-26: Mariano kept D6 as written.
 - D7 Starvation: strict priority plus an "every N" rule (N=10, from config). Alerts
   always go first and are never part of the rule. Between reports and logs, after N
   consecutive report sends, the next send is the oldest waiting log if one exists.
@@ -206,7 +215,12 @@ Reviewed point by point after a Codex critique. Confirmed decisions:
 ## Open decisions
 
 - (Resolved by D3: overflow policy.)
-- D6 REVISIT, at the start of T3.
+- (D6 REVISIT closed: kept as written.)
+- How the device decides `clock_synced` (D8 defines the flag, no task built the real
+  source: systemd NTPSynchronized, adjtimex, or GNSS). T3 ships only the DeviceClock
+  port with a fake. Decide by T16 (simulator).
+- Threading: sqlite3 connections default to check_same_thread=True; decide which
+  thread owns the queue connection before the forwarder (T13).
 - Demo UI / TUI (T20): not discussed yet.
 - Delivery strategy: forecast now well above ~900 lines (20 tasks), above the ~400 budget.
   Default `ask-on-risk`; solo repo, PR slicing not decided.
