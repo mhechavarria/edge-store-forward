@@ -36,6 +36,9 @@ _BOUNDS: dict[str, tuple[int, int | None]] = {
     "starvation_every_n": (1, None),
 }
 
+MB = 1024 * 1024
+"""One megabyte is 1024 * 1024 bytes everywhere in this project."""
+
 
 @dataclass(frozen=True)
 class Config:
@@ -51,9 +54,20 @@ class Config:
     starvation_every_n: int = 10
     """After this many report sends, a waiting log goes next (D7)."""
 
+    alert_cap_bytes: int = 1 * MB
+    """Cap on queued alert payload bytes (D11). Hypothesis, not a measurement."""
+
+    report_cap_bytes: int = 256 * MB
+    """Cap on queued report payload bytes (D11)."""
+
+    log_cap_bytes: int = 64 * MB
+    """Cap on queued log payload bytes (D11)."""
+
     def __post_init__(self) -> None:
+        # RED stub (T5a): the three cap fields are not validated yet.
         for field in fields(self):
-            _check_bounds(field.name, getattr(self, field.name))
+            if field.name in _BOUNDS:
+                _check_bounds(field.name, getattr(self, field.name))
 
 
 def _check_bounds(name: str, value: object) -> None:

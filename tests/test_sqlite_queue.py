@@ -158,21 +158,18 @@ def test_seq_is_never_reused_after_the_highest_row_is_deleted(queue, db_path):
 
 
 def test_batch_returns_seqs_in_input_order(queue):
+    # Single class: mixed-class batches are forbidden (D15).
     items = [
-        (MessageClass.LOG, b"1"),
+        (MessageClass.REPORT, b"1"),
         (MessageClass.REPORT, b"2"),
-        (MessageClass.LOG, b"3"),
+        (MessageClass.REPORT, b"3"),
     ]
 
     seqs = queue.enqueue_batch(items)
 
     assert seqs == sorted(seqs)
     assert [queue.get(s).payload for s in seqs] == [b"1", b"2", b"3"]
-    assert [queue.get(s).message_class for s in seqs] == [
-        MessageClass.LOG,
-        MessageClass.REPORT,
-        MessageClass.LOG,
-    ]
+    assert all(queue.get(s).message_class == MessageClass.REPORT for s in seqs)
 
 
 def test_batch_commits_once_for_all_items(db_path, clock):
@@ -606,3 +603,258 @@ def test_acking_nothing_opens_no_transaction(db_path, clock):
 
         q._conn.set_trace_callback(None)
     assert not [s for s in statements if s.strip().upper().startswith(("BEGIN", "COMMIT"))]
+
+
+# --- T5a: class usage accounting (D12), 128 KB ceiling (D9), single-class
+# batches (D15). RED: `usage()` is a stub (NotImplementedError); the admission
+# checks do not exist yet, so those tests fail on their own assertion.
+# Every usage test calls usage() before touching the class_usage table.
+
+import itertools  # noqa: E402
+import random  # noqa: E402
+
+from edge_store_forward.adapters.sqlite_queue import PayloadTooLargeError  # noqa: E402
+from edge_store_forward.config import Config  # noqa: E402
+
+_t5a_stub = pytest.mark.xfail(
+    strict=True, raises=NotImplementedError, reason="T5a usage() not implemented"
+)
+_t5a_admission = pytest.mark.xfail(
+    strict=True,
+    raises=(pytest.fail.Exception, AssertionError),
+    reason="T5a admission checks not implemented",
+)
+_ZERO = {MessageClass.ALERT: 0, MessageClass.REPORT: 0, MessageClass.LOG: 0}
+
+
+def _sum_per_class(q):
+    totals = dict(_ZERO)
+    for value, total in q._conn.execute(
+        "SELECT message_class, SUM(LENGTH(payload)) FROM messages GROUP BY message_class"
+    ):
+        totals[MessageClass(value)] = total
+    return totals
+
+
+@_t5a_stub
+def test_usage_of_an_empty_queue_is_zero_for_every_class(queue):
+    assert queue.usage() == _ZERO
+
+
+@_t5a_stub
+def test_usage_counts_payload_bytes_per_class(queue):
+    queue.enqueue(MessageClass.ALERT, b"12345")
+    queue.enqueue_batch([(MessageClass.REPORT, b"123"), (MessageClass.REPORT, b"4567")])
+    queue.enqueue(MessageClass.LOG, b"")
+
+    assert queue.usage() == {
+        MessageClass.ALERT: 5,
+        MessageClass.REPORT: 7,
+        MessageClass.LOG: 0,
+    }
+
+
+@_t5a_stub
+def test_ack_decrements_usage_by_the_deleted_payloads(queue):
+    a = queue.enqueue(MessageClass.ALERT, b"12345")
+    queue.enqueue(MessageClass.ALERT, b"123")
+    queue.ack([a, 99_999])
+
+    assert queue.usage()[MessageClass.ALERT] == 3
+
+
+@_t5a_stub
+def test_acking_a_duplicate_seq_decrements_usage_once(queue):
+    seq = queue.enqueue(MessageClass.REPORT, b"12345")
+    queue.enqueue(MessageClass.REPORT, b"123")
+    assert queue.usage()[MessageClass.REPORT] == 8  # raises first in RED
+
+    queue.ack([seq, seq])
+
+    assert queue.usage()[MessageClass.REPORT] == 3
+
+
+@_t5a_stub
+def test_usage_is_updated_before_the_ack_hook_runs(db_path, clock):
+    seen = {}
+
+    def hook(conn, totals):
+        seen["bytes"] = conn.execute(
+            "SELECT bytes FROM class_usage WHERE message_class = ?",
+            (int(MessageClass.LOG),),
+        ).fetchone()[0]
+
+    with SqliteQueue(db_path, clock, ack_hook=hook) as q:
+        keep = q.enqueue(MessageClass.LOG, b"keep")
+        gone = q.enqueue(MessageClass.LOG, b"12345")
+        assert q.usage()[MessageClass.LOG] == 9  # raises first in RED
+
+        q.ack([gone])
+
+    assert seen == {"bytes": 4}
+
+
+@_t5a_stub
+def test_a_failing_ack_hook_rolls_usage_back_too(db_path, clock):
+    def hook(conn, totals):
+        raise _HookBoom
+
+    with SqliteQueue(db_path, clock, ack_hook=hook) as q:
+        seq = q.enqueue(MessageClass.REPORT, b"12345")
+        assert q.usage()[MessageClass.REPORT] == 5
+
+        with pytest.raises(_HookBoom):
+            q.ack([seq])
+
+        assert q.usage()[MessageClass.REPORT] == 5
+
+
+@_t5a_stub
+def test_usage_survives_close_and_reopen(db_path, clock):
+    with SqliteQueue(db_path, clock) as q:
+        q.enqueue(MessageClass.REPORT, b"123456")
+    with SqliteQueue(db_path, clock) as reopened:
+        assert reopened.usage()[MessageClass.REPORT] == 6
+
+
+@_t5a_stub
+def test_usage_always_equals_the_sum_of_the_stored_payloads(queue):
+    rng = random.Random(20261126)
+    live = []
+    for _ in range(300):
+        if live and rng.random() < 0.4:
+            picked = rng.sample(live, k=min(len(live), rng.randint(1, 4)))
+            queue.ack(picked + [99_999_999])
+            live = [s for s in live if s not in picked]
+        else:
+            message_class = rng.choice(list(MessageClass))
+            items = [
+                (message_class, bytes(rng.randint(0, 40)))
+                for _ in range(rng.randint(1, 3))
+            ]
+            live += queue.enqueue_batch(items)
+        assert queue.usage() == _sum_per_class(queue)
+
+
+@_t5a_stub
+def test_corrupted_usage_is_rebuilt_when_the_queue_is_opened(db_path, clock):
+    with SqliteQueue(db_path, clock) as q:
+        q.enqueue(MessageClass.ALERT, b"12345")
+        q.enqueue(MessageClass.LOG, b"123")
+        assert q.usage()[MessageClass.ALERT] == 5  # raises first in RED
+        q._conn.execute("UPDATE class_usage SET bytes = 999")
+    with SqliteQueue(db_path, clock) as reopened:
+        assert reopened.usage() == {
+            MessageClass.ALERT: 5,
+            MessageClass.REPORT: 0,
+            MessageClass.LOG: 3,
+        }
+
+
+@_t5a_stub
+def test_a_missing_usage_row_is_rebuilt_when_the_queue_is_opened(db_path, clock):
+    with SqliteQueue(db_path, clock) as q:
+        q.enqueue(MessageClass.REPORT, b"1234")
+        assert q.usage()[MessageClass.REPORT] == 4
+        q._conn.execute("DELETE FROM class_usage")
+    with SqliteQueue(db_path, clock) as reopened:
+        assert reopened.usage()[MessageClass.REPORT] == 4
+
+
+# --- 128 KB ceiling (D9)
+
+def test_a_payload_exactly_at_the_ceiling_is_accepted(db_path, clock):
+    config = Config(max_message_bytes=100)
+    with SqliteQueue(db_path, clock, config=config) as q:
+        seq = q.enqueue(MessageClass.LOG, bytes(100))
+
+        assert q.get(seq) is not None
+
+
+@_t5a_admission
+def test_a_payload_over_the_ceiling_is_rejected_and_nothing_is_written(db_path, clock):
+    config = Config(max_message_bytes=100)
+    with SqliteQueue(db_path, clock, config=config) as q:
+        with pytest.raises(PayloadTooLargeError):
+            q.enqueue(MessageClass.LOG, bytes(101))
+
+        assert q.count_by_class() == _ZERO
+
+
+@_t5a_admission
+@pytest.mark.parametrize("oversize_first", [False, True])
+def test_one_oversize_item_rejects_the_whole_batch(db_path, clock, oversize_first):
+    config = Config(max_message_bytes=100)
+    items = [(MessageClass.LOG, b"ok"), (MessageClass.LOG, bytes(101))]
+    if oversize_first:
+        items.reverse()
+    with SqliteQueue(db_path, clock, config=config) as q:
+        with pytest.raises(PayloadTooLargeError):
+            q.enqueue_batch(items)
+
+        assert q.count_by_class() == _ZERO
+
+
+@_t5a_admission
+def test_the_default_ceiling_is_128_kb(queue):
+    queue.enqueue(MessageClass.REPORT, bytes(128 * 1024))
+    with pytest.raises(PayloadTooLargeError):
+        queue.enqueue(MessageClass.REPORT, bytes(128 * 1024 + 1))
+
+
+def test_payload_too_large_is_a_value_error():
+    assert issubclass(PayloadTooLargeError, ValueError)
+
+
+# --- single-class batches (D15)
+
+@_t5a_admission
+@pytest.mark.parametrize(
+    "first, second", list(itertools.permutations(MessageClass, 2))
+)
+def test_a_mixed_class_batch_is_rejected_and_nothing_is_written(queue, first, second):
+    with pytest.raises(ValueError):
+        queue.enqueue_batch([(first, b"a"), (second, b"l")])
+
+    assert queue.count_by_class() == _ZERO
+
+
+def test_a_single_class_batch_is_accepted(queue):
+    seqs = queue.enqueue_batch([(MessageClass.REPORT, b"1"), (MessageClass.REPORT, b"2")])
+
+    assert len(seqs) == 2
+
+
+@_t5a_stub
+def test_a_mid_batch_failure_leaves_messages_and_usage_unchanged(queue):
+    class FailsOnSecondRow:
+        def __init__(self, inner):
+            self.inner = inner
+            self.calls = 0
+
+        def wall_time(self):
+            self.calls += 1
+            if self.calls == 3:  # first row of the failing batch is already inserted
+                raise _HookBoom("clock failed")
+            return self.inner.wall_time()
+
+        def clock_synced(self):
+            return self.inner.clock_synced()
+
+        def boot_id(self):
+            return self.inner.boot_id()
+
+        def boottime_ns(self):
+            return self.inner.boottime_ns()
+
+    queue.enqueue(MessageClass.LOG, b"before")  # wall_time call 1
+    usage_before = queue.usage()  # raises NotImplementedError first in RED
+    counts_before = queue.count_by_class()
+    queue._clock = FailsOnSecondRow(queue._clock)
+    queue._clock.calls = 1
+
+    with pytest.raises(_HookBoom):
+        queue.enqueue_batch([(MessageClass.LOG, b"12345"), (MessageClass.LOG, b"67890")])
+
+    assert queue.count_by_class() == counts_before
+    assert queue.usage() == usage_before

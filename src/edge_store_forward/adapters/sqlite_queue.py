@@ -15,6 +15,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Callable, Collection, Iterable, Mapping, Sequence
 
+from edge_store_forward.config import Config
 from edge_store_forward.domain.message import MessageClass, StoredMessage
 from edge_store_forward.ports.clock import DeviceClock
 
@@ -55,14 +56,20 @@ class AckTotals:
 AckHook = Callable[[sqlite3.Connection, Mapping[MessageClass, AckTotals]], None]
 
 
+class PayloadTooLargeError(ValueError):
+    """A payload is larger than `Config.max_message_bytes` (D9)."""
+
+
 class SqliteQueue:
     def __init__(
         self,
         path: str | os.PathLike,
         clock: DeviceClock,
         ack_hook: AckHook | None = None,
+        config: Config | None = None,
     ) -> None:
         self._clock = clock
+        self._config = config if config is not None else Config()
         self._ack_hook = ack_hook
         # isolation_level=None: autocommit, so transactions are explicit below.
         self._conn = sqlite3.connect(os.fspath(path), isolation_level=None)
@@ -88,7 +95,12 @@ class SqliteQueue:
     def enqueue_batch(
         self, items: Sequence[tuple[MessageClass, bytes]]
     ) -> list[int]:
-        """Persist all items in one transaction (one fsync); all or nothing."""
+        """Persist all items in one transaction (one fsync); all or nothing.
+
+        Every item must be of the same class (ValueError otherwise, D15), and
+        every payload at most `config.max_message_bytes` (PayloadTooLargeError,
+        a ValueError, D9). A rejected batch writes nothing.
+        """
         items = list(items)
         for message_class, payload in items:
             _validate(message_class, payload)
@@ -210,6 +222,17 @@ class SqliteQueue:
             (seq,),
         ).fetchone()
         return None if row is None else _row_to_message(row)
+
+    def usage(self) -> dict[MessageClass, int]:
+        """Queued payload bytes per class (LENGTH(payload), D12), every class
+        present, zero when empty.
+
+        Backed by the `class_usage(message_class INTEGER PRIMARY KEY, bytes
+        INTEGER NOT NULL)` table: updated inside the same transaction as
+        enqueue_batch and ack (before the ack hook runs), and rebuilt from
+        SUM(LENGTH(payload)) when the queue is opened, so drift self-heals.
+        """
+        raise NotImplementedError
 
     def count_by_class(self) -> dict[MessageClass, int]:
         counts = {message_class: 0 for message_class in MessageClass}
