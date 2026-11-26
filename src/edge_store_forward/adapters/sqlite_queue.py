@@ -66,6 +66,43 @@ class PayloadTooLargeError(ValueError):
     """A payload is larger than `Config.max_message_bytes` (D9)."""
 
 
+class QueueFullError(Exception):
+    """A batch was rejected because its class has no room (D11, D14, D15).
+
+    Deliberately NOT a ValueError: PayloadTooLargeError and the mixed-class
+    ValueError mean the caller built an invalid batch (retrying the same
+    batch can never work), while this is backpressure from the queue's state:
+    the producer may retry after the forwarder drained the class, send a
+    smaller batch, or wait. Nothing was written and nothing was evicted when
+    it is raised. For a log batch larger than the whole log cap it can never
+    succeed as is (`requested_bytes > cap_bytes`).
+    """
+
+    def __init__(
+        self,
+        message_class: MessageClass,
+        requested_bytes: int,
+        used_bytes: int,
+        cap_bytes: int,
+    ) -> None:
+        super().__init__(
+            f"{message_class.name} batch of {requested_bytes} bytes does not fit: "
+            f"{used_bytes} of {cap_bytes} bytes in use"
+        )
+        self.message_class = message_class
+        self.requested_bytes = requested_bytes
+        self.used_bytes = used_bytes
+        self.cap_bytes = cap_bytes
+
+
+@dataclass(frozen=True)
+class DropCounters:
+    """Cumulative, persistent, never-reset loss of evicted logs (D13a)."""
+
+    logs_dropped: int
+    log_bytes_dropped: int
+
+
 class SqliteQueue:
     def __init__(
         self,
@@ -173,6 +210,14 @@ class SqliteQueue:
         Every item must be of the same class (ValueError otherwise, D15), and
         every payload at most `config.max_message_bytes` (PayloadTooLargeError,
         a ValueError, D9). A rejected batch writes nothing.
+
+        Admission against the class cap (D11, D14, D15), all or nothing:
+        ALERT and REPORT batches that would exceed their cap raise
+        QueueFullError (cap reached exactly is accepted). A LOG batch evicts
+        the oldest logs already queued (by seq) until it fits, in the same
+        transaction, counted in drop_counters(); a log batch larger than the
+        log cap on its own raises QueueFullError with nothing evicted.
+        Validation errors (ValueError) take precedence over QueueFullError.
         """
         items = list(items)
         for message_class, payload in items:
@@ -192,6 +237,15 @@ class SqliteQueue:
         seqs: list[int] = []
         self._conn.execute("BEGIN IMMEDIATE")
         try:
+            # RED stub (T5b): cap enforcement (D11, D14, D15) is not
+            # implemented. It must run here, under the write lock: checking
+            # before BEGIN would let another connection fill the class in
+            # between. A batch that does not fit raises NotImplementedError
+            # (the rollback below undoes the transaction) instead of
+            # QueueFullError / evicting logs.
+            incoming = sum(len(payload) for _, payload in items)
+            if self.usage()[first_class] + incoming > self._cap_for(first_class):
+                raise NotImplementedError("T5b: cap enforcement")
             for message_class, payload in items:
                 cursor = self._conn.execute(
                     _INSERT,
@@ -214,6 +268,29 @@ class SqliteQueue:
             self._rollback_if_open()
             raise
         return seqs
+
+    def _cap_for(self, message_class: MessageClass) -> int:
+        return {
+            MessageClass.ALERT: self._config.alert_cap_bytes,
+            MessageClass.REPORT: self._config.report_cap_bytes,
+            MessageClass.LOG: self._config.log_cap_bytes,
+        }[message_class]
+
+    @property
+    def queue_epoch(self) -> str:
+        """uuid4 string created once with the database and reused on every open
+        (D13b). A database created before queue_meta existed is upgraded on
+        open and receives a NEW epoch: to the cloud it is a new series, since
+        the counters start at zero. A healthy open issues no write."""
+        raise NotImplementedError("T5b: queue_epoch")
+
+    def drop_counters(self) -> DropCounters:
+        """Cumulative logs_dropped and log_bytes_dropped (D13a).
+
+        Persistent and monotonic: updated in the same transaction as the
+        eviction, survive reopen, never touched by ack (delivery is not loss).
+        """
+        raise NotImplementedError("T5b: drop counters")
 
     def _rollback_if_open(self) -> None:
         if not self._conn.in_transaction:
