@@ -79,8 +79,21 @@ touches 2+ non-trivial files).
       Codex found that a failed COMMIT (disk full / busy) left the transaction
       open and blocked every later enqueue; reproduced RED, fixed (COMMIT inside
       the try, rollback only if still in a transaction).
-- [ ] T4 Queue selection and atomic batch ack, with an extension point for budget
+- [x] T4 Queue selection and atomic batch ack, with an extension point for budget
       accounting in the same transaction. (D1, D2, D6)
+      Route: delegated writer (2 non-trivial files + README). Done 2026-11-26:
+      RED 8547f30 (46 passed, 29 xfailed), GREEN 1890891 (77 passed); pushed.
+      Interface: select_batch(limit, classes=None) (strict priority then seq; the
+      class filter lets T7 fetch the oldest log under a report backlog, Codex pass 1),
+      ack(seqs) -> rows deleted (one transaction, unknown/duplicate seqs are a no-op,
+      seqs consumed once), ack_hook(conn, per-class AckTotals) run after the delete
+      and before COMMIT (T9 budget). 14 mutants killed, 1 equivalent (no dedupe).
+      README: D1, D2 (hook only), D6, D9 (config only) expanded; Codex caught two
+      overclaims (hook "no extra write", per-class batching enforced) and the parent
+      caught an unsourced D9 "Rejected" line, all fixed. Codex: 4 passes; Mariano
+      approved. Review assess (base 65cce68, committed-only, untracked .atl/
+      excluded): medium (pyproject.toml config change), review_due false
+      (under_budget), 1275 changed lines in the slice; boundary remains 65cce68.
 - [ ] T5 Admission contracts: 128 KB ceiling on the serialized payload, class
       capacities, report rejection, log eviction with logs_dropped. (D3, D9)
 - [ ] T6 SQLITE_FULL handling and emergency alert admission (purge oldest logs). (D4)
@@ -242,5 +255,7 @@ Reviewed point by point after a Codex critique. Confirmed decisions:
 
 ## Next step
 
-Architecture conversation closed (D0-D10; free tier answered in D9). Start T1
-(scaffold, TDD). Revisit D6 at the start of T3. Discuss the demo UI before T20.
+T1-T4 done and pushed (last 1890891). Next: T5 (admission contracts: 128 KB
+ceiling, class capacities, report rejection, log eviction with logs_dropped).
+Before the demo: T18b, theory vs implementation walkthrough with Mariano. Discuss
+the demo UI before T20. IoT Core spike cut-off Sun 2026-11-29 12:00 (spike done).
