@@ -94,8 +94,16 @@ touches 2+ non-trivial files).
       approved. Review assess (base 65cce68, committed-only, untracked .atl/
       excluded): medium (pyproject.toml config change), review_due false
       (under_budget), 1275 changed lines in the slice; boundary remains 65cce68.
-- [ ] T5 Admission contracts: 128 KB ceiling on the serialized payload, class
-      capacities, report rejection, log eviction with logs_dropped. (D3, D9)
+- [ ] T5a Accounting and limits: per-class byte caps in Config (validated), the
+      class_usage running total (enqueue and ack, rebuilt at open, property test),
+      128 KB ceiling on the payload at enqueue, mixed-class batches rejected.
+      (D9, D11, D12, D15)
+- [ ] T5b Overflow and identity: report batches rejected when they do not fit,
+      log eviction of oldest queued logs (all or nothing per batch), logs_dropped
+      and log_bytes_dropped, queue_meta with queue_epoch; README D1 fixed to
+      (device_id, queue_epoch, seq), README D3/D11-D15 expanded. (D3, D13, D14, D15)
+      T5 was split 2026-11-26 (Mariano): the design conversation grew it past
+      ~600 lines with tests.
 - [ ] T6 SQLITE_FULL handling and emergency alert admission (purge oldest logs). (D4)
 - [ ] T7 Scheduler: strict priority plus the every-N starvation rule. (D7)
 - [ ] T8 Byte token bucket on an injectable monotonic clock. (D2, D8)
@@ -137,6 +145,8 @@ Reviewed point by point after a Codex critique. Confirmed decisions:
   persistence. Delete on PUBACK. Cloud-side durability is the cloud's job (rule
   error actions, idempotent consumer deduping by message_id). No app-level ack:
   it adds complexity and spends SIM data. README states the boundary explicitly.
+  [Amended 2026-11-26 by D13(c): message_id = (device_id, queue_epoch, seq). The
+  README D1 section still says (device_id, seq); fix it when queue_epoch lands.]
 - D2 Two controls: token bucket (rate, protects the link, in memory) plus a
   persistent billing-period budget (volume, protects the bill). Budget limit and
   alert reserve come from config (fixed, in memory). Bytes used persist in SQLite,
@@ -145,7 +155,8 @@ Reviewed point by point after a Codex critique. Confirmed decisions:
   reserve is spent, nothing is sent until the next period. Counted bytes = payload
   + estimated protocol overhead (stated hypothesis; real billing is carrier-specific).
 - D3 No-loss is a per-class contract, not global. "Accepted" (enqueue returns OK)
-  is the commitment. Alerts: never dropped, reserved space. Reports: never dropped
+  is the commitment. Alerts: never dropped, reserved space. [Amended 2026-11-26 by
+  D14: an accepted alert is never deleted; admission can be rejected.] Reports: never dropped
   once accepted; if there is no room, enqueue REJECTS (backpressure to the
   producer). Logs: best-effort, capped share of the queue, oldest dropped first.
   Drops are counted (logs_dropped) and reported upstream: known loss, never silent.
@@ -179,7 +190,8 @@ Reviewed point by point after a Codex critique. Confirmed decisions:
   never the wall clock (an NTP step would refill the bucket at once). Wall clock only
   for dates: created_at and the billing period (which only moves forward; a backward
   step never resets the budget). Ordering and dedupe by (device_id, seq), seq = SQLite
-  autoincrement, never by timestamp. Messages created before the wall clock is synced
+  autoincrement, never by timestamp. [Amended 2026-11-26 by D13(c): dedupe key is
+  (device_id, queue_epoch, seq).] Messages created before the wall clock is synced
   are sent as-is with clock_synced=false, plus two raw fields with no device-side logic:
   boot_id (/proc/sys/kernel/random/boot_id) and boottime_ns
   (time.clock_gettime_ns(time.CLOCK_BOOTTIME), counts suspend, verified on Python
@@ -205,6 +217,94 @@ Reviewed point by point after a Codex critique. Confirmed decisions:
   covers the demo.
 - D10 Compression: OUT of scope. README only: compress at enqueue, per class (logs
   yes, small alerts no), and D2 budget / D9 128 KB ceiling measured on compressed bytes.
+
+### T5 design conversation (2026-11-26, point by point, Codex consulted on each)
+
+Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed later.
+
+- D11 Capacity model: independent per-class caps measured in BYTES (Option A).
+  Example defaults, hypotheses not measurements, set in config: alerts 1 MB,
+  reports 256 MB, logs 64 MB; three separately validated positive byte limits.
+  Why bytes, not rows: payloads range from a few bytes to 128 KB, so a row cap
+  does not bound disk (10,000 rows = 1 MB or 1.3 GB); "how much disk can the queue
+  take?" has no answer in rows; D2 already counts bytes.
+  Why A, not B (one shared total with an alert floor and a log cap inside it):
+  the caps sum to ~321 MB on a 64 GB eMMC, so A's wasted space is irrelevant; B
+  adds interacting numbers and an open policy (evict logs to admit reports, or
+  reject reports?) with no storage constraint to justify it. A's reserve for
+  alerts holds by construction. Interview line: three classes, three budgets,
+  three overflow behaviors (reports rejected, logs evict oldest and count, alerts
+  rejected only when their own cap is exhausted; an accepted alert is never deleted).
+  The sum of the caps bounds queued PAYLOAD, not the exact SQLite file size.
+  Codex: recommended A independently, same reasoning.
+- D12 Usage accounting: a per-class running total (table such as
+  class_usage(class, bytes)), updated INSIDE the queue in the same BEGIN IMMEDIATE
+  transaction as enqueue, ack and eviction: extra page writes, no extra commit or
+  fsync (D6). Rebuilt once with SUM(LENGTH(payload)) at open, to self-heal drift
+  from a bug or manual edit. A property test asserts total == SUM after every
+  operation. Counted bytes = payload only (LENGTH(payload)): exact, stable,
+  testable, same measure as the D9 128 KB ceiling; row, index, page and WAL
+  overhead varies and counting it would be false precision; physical disk is D4/D5.
+  Rejected: SUM per admission (scans the payloads of the class on every enqueue;
+  idx_messages_class_seq does not carry the length); payload + estimated per-row
+  overhead (an invented number).
+  NOT via ack_hook: that single slot stays reserved for the T9 budget; usage is an
+  internal invariant of the queue, updated in ack before the hook runs (parent
+  caught this after first proposing the hook; Codex had not seen it).
+  Not added to scope: measuring file size vs payload sum in the T16 simulator
+  (offered, not confirmed).
+- D13 Loss telemetry and queue identity:
+  (a) Two persistent, monotonic, never-reset cumulative counters: logs_dropped
+  (messages) and log_bytes_dropped (payload bytes), both updated in the same
+  transaction as the eviction, and also by the D4 emergency purge for alerts.
+  No extra transaction or fsync (it still adds schema and tests). The periodic
+  report carries the cumulative totals; the cloud computes deltas, so a lost or
+  duplicated report does not corrupt the count (a reset-on-report counter would
+  lose a lost report's number). Why both: 100 small logs and one 128 KB log are
+  different losses (how many vs how much). Rejected: in-memory counter (a reboot
+  before the report makes the loss silent, against D3).
+  (b) queue_epoch: uuid4 string generated once, when the database is created,
+  in a one-row queue_meta table; reused on every open. Sent with the counters.
+  When it changes (device replaced, db wiped or recreated) the cloud starts a new
+  series instead of reading a negative delta or a wraparound. Not boot_id (changes
+  every reboot, counters survive reboots); not device_id (survives a db
+  recreation). Not SQLite application_id (32-bit db-format id) nor user_version
+  (kept free for schema migrations). Cloud-side logic: README only.
+  (c) AMENDS D8 and D1: dedupe key becomes (device_id, queue_epoch, seq). A
+  recreated db restarts AUTOINCREMENT at 1, so dedupe on (device_id, seq) would
+  make the cloud discard new messages as duplicates of old ones: silent loss.
+  queue_epoch therefore travels on EVERY message, not only in the report.
+  Found by the parent from Codex's boot_id/device_id argument; neither review
+  stated it directly.
+  Out of T5: rejected_reports / rejected_alerts counters for SQLITE_FULL (T6/T15;
+  persisting them exactly while SQLite is full is itself a problem).
+- D14 Alert guarantee reworded (AMENDS D3): "An accepted alert is never deleted.
+  Admission of a new alert can be rejected, when its own cap (D11) is exhausted or
+  the disk is still full after the D4 purge, and the rejection reaches the
+  producer as an explicit error." Why: D3's "alerts never dropped" promised more
+  than D4 (a shared eMMC filled by other processes) and D11 (alert cap) allow.
+  The guarantee now sits on "accepted", the same boundary D3 already uses for
+  reports. Proposed by Codex, confirmed by Mariano.
+- D15 Batch admission is all or nothing: enqueue_batch is admitted as one atomic
+  unit against its class cap (D11), in one transaction and one fsync.
+  Reports: if the whole batch does not fit, it is rejected and nothing is
+  written; the producer gets an explicit error and decides (retry, smaller batch,
+  wait). Logs: the oldest logs ALREADY in the queue are evicted until the batch
+  fits, in the same transaction, counted in the D13 counters; a log batch larger
+  than the log cap on its own is rejected; messages of the incoming batch are
+  never evicted to make room for the same batch. "Accepted" (D3) refers to the
+  whole batch. Rejected: partial acceptance (more space used, but the producer
+  must handle a mixed result and retry part of a batch; a half-written report
+  batch is meaningless). Proposed by Codex, confirmed by Mariano.
+  Mixed-class batches are FORBIDDEN (ValueError): every item of a batch must be
+  of the same class. Found by the parent while reading enqueue_batch
+  (sqlite_queue.py:88 accepts a list of (class, payload) with any mix), which the
+  conversation had not covered. Why: with mixed batches D15 gets ambiguous (3
+  reports that do not fit + 50 logs that would: reject the logs too?); callers
+  already batch per class (D6). Rejected: allow mixed and reject the whole batch
+  on any class failure (the error must name the class; fitting logs are lost
+  because of the reports). Confirmed by Mariano.
+- T5 design conversation CLOSED 2026-11-26: D11-D15 decided; T5 RED can start.
 
 ## Acceptance criteria
 
@@ -255,7 +355,7 @@ Reviewed point by point after a Codex critique. Confirmed decisions:
 
 ## Next step
 
-T1-T4 done and pushed (last 1890891). Next: T5 (admission contracts: 128 KB
-ceiling, class capacities, report rejection, log eviction with logs_dropped).
+T1-T4 done and pushed (last 1890891). T5 design decided (D11-D15) and split.
+Next: T5a RED (accounting and limits), then T5b.
 Before the demo: T18b, theory vs implementation walkthrough with Mariano. Discuss
 the demo UI before T20. IoT Core spike cut-off Sun 2026-11-29 12:00 (spike done).
