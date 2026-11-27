@@ -99,8 +99,8 @@ Categories:
 | F70 | T11 RED, Codex 1 | whether `first_delay()` counts as an attempt was undecided; "first_delay calls next_delay" passed all 5 tests | E+B | Codex | D18b: it does not count; folded into the existing first-delay test | 1e2cada |
 | F71 | T11 RED, Codex 1 | docstring and test said the fleet "does not reconnect at the same instant"; jitter only spreads it | D | Codex | reworded | 1e2cada |
 | F72 | T11 RED, parent | the parent wrote T11 inline and skipped its own absolute-word grep (process change 5) before Codex | F | parent | grep runs before every Codex pass, inline work included | 1e2cada |
-| F73 | T11 GREEN, Codex 1 | exponent clamp at 62 freezes the ceiling below the cap for a tiny base (1e-300); README claimed "stays at cap" | B+D | Codex | ceiling kept and doubled, capped (no magic number); base validated; test extended, old implementation now fails it | pending T11 GREEN |
-| F74 | T11 GREEN, parent | the parent had flagged the 62 as a magic number (process change 8) but kept it with a "sane base" justification instead of removing it | F | parent | same fix | pending T11 GREEN |
+| F73 | T11 GREEN, Codex 1 | exponent clamp at 62 freezes the ceiling below the cap for a tiny base (1e-300); README claimed "stays at cap" | B+D | Codex | ceiling kept and doubled, capped (no magic number); base validated; test extended, old implementation now fails it | a80407e |
+| F74 | T11 GREEN, parent | the parent had flagged the 62 as a magic number (process change 8) but kept it with a "sane base" justification instead of removing it | F | parent | same fix | a80407e |
 
 Totals (31 findings; F22 counts in A and C, F29 in F and G, F26 was a design
 choice with no category): A 5, B 9, C 5, D 8, E 1, F 2, G 2.

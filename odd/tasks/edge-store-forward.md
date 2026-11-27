@@ -164,7 +164,12 @@ touches 2+ non-trivial files).
       AWS billable counter optional. (D2, D9)
 - [ ] T10 Publish-rate limiter, default 90/s. NOT cuttable: it is the defense
       against the undocumented PUBACK-after-discard behavior. (D9)
-- [ ] T11 Backoff: exponential + full jitter, injectable RNG and monotonic clock, cap. (D18)
+- [x] T11 Backoff: exponential + full jitter, injectable RNG and monotonic clock, cap. (D18)
+      Done 2026-11-27. Route: inline (2 small files). Commits: 1e2cada (RED),
+      a80407e (GREEN). No clock inside: T14 turns delays into monotonic deadlines.
+      6 tests; mutants killed: no exponent cap, half jitter, first_delay
+      counting, empty reset, uncapped ceiling, and the old 62-clamp version.
+      Codex one pass per commit: RED 2, GREEN 1.
 - [x] T12 Transport port and fake broker: PUBACK, dedupe, link cuts. (D1, D16)
       Done 2026-11-27. Route: delegated writer (port, fake, 2 test files).
       Design D16 (a)-(k) decided point by point with Codex first. Commits:
@@ -638,14 +643,14 @@ Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed la
 
 ## Next step
 
-T1-T5b, T12 and T13 done and pushed (last code 0bb9d69). Order: T14 -> T16, then
-T6 and the rest as time allows; demo Mon 2026-11-30 15:00. Next: T14 forwarder
-retry/reconnect with stable ids: needs T11 backoff (exponential + full jitter,
-injected clock and RNG) or a minimal version of it; decide first whether T11
-goes inside T14. Before briefing (process changes 7, 9, 10): defended design
-points with a composition check and the literal checklist table; few central
-tests. Known dependencies: `run()` does not catch errors from select/publish/
-poll, T16's loop must (D4 "never a crash loop"); `ack_failures` and
-`foreign_pubacks` go into T16's counters snapshot; the fake broker keeps every
-delivery in memory (bound the simulator run). T18 never before T10.
+T1-T5b, T11, T12 and T13 done and pushed (last code a80407e). Order: T14 -> T16,
+then T6 and the rest as time allows; demo Mon 2026-11-30 15:00. Next: T14
+forwarder reconnect with backoff (D18 contract: first_delay() once at start,
+next_delay() after each LinkDown, reset() on LinkUp; deadlines on the monotonic
+clock, D8; step's poll bounded by the next deadline, D17g). Before briefing
+(process changes 7, 9, 10): defended design points, composition check, literal
+checklist table; few central tests. Known dependencies for T16: `run()` does not
+catch errors from select/publish/poll (D4 "never a crash loop"); `ack_failures`
+and `foreign_pubacks` go into the counters snapshot; bound the fake broker's
+in-memory history. T18 never before T10.
 Before the demo: T18b walkthrough with Mariano. Discuss the demo UI before T20.
