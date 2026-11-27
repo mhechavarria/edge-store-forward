@@ -104,9 +104,9 @@ Categories:
 | F75 | T14 RED, Codex 1 | D19 never said connect() clears the expired deadline: a pending attempt would make poll busy-spin at timeout 0 | E+C | Codex | D19(e) + one test with an unanswered connect | 87916ea |
 | F76 | T14 RED, Codex 1 | D19's D2 note said reconnect SIM spend is "bounded by the cap"; the cap bounds the rate, not the total | D | Codex | reworded: grows linearly over a long outage | 87916ea |
 | F77 | T14 RED, parent | the parent's own lifecycle table said "LinkDown: set" unconditionally, contradicting its rule (c) two lines up; process change 9 run, composition missed inside one decision | A+F | Codex (parent's miss) | table conditioned | 87916ea |
-| F78 | T14 GREEN, writer | the parent's F76 fix claimed "at most one attempt per cap seconds"; full jitter can draw 0, so only the average is bounded | D | writer | reworded in D19 and the README | pending T14 GREEN |
-| F79 | T14 GREEN, Codex 1 | README "paced retry, not a burst": full jitter can draw 0 | D | Codex | reworded | pending T14 GREEN |
-| F80 | T14 GREEN, Codex 1 | README "each reconnect is CONNECT plus TLS, kilobytes": not backed, a failed attempt may send nothing | D | Codex | reworded: cost depends on the adapter, not modeled | pending T14 GREEN |
+| F78 | T14 GREEN, writer | the parent's F76 fix claimed "at most one attempt per cap seconds"; full jitter can draw 0, so only the average is bounded | D | writer | reworded in D19 and the README | 0e3ddb2 |
+| F79 | T14 GREEN, Codex 1 | README "paced retry, not a burst": full jitter can draw 0 | D | Codex | reworded | 0e3ddb2 |
+| F80 | T14 GREEN, Codex 1 | README "each reconnect is CONNECT plus TLS, kilobytes": not backed, a failed attempt may send nothing | D | Codex | reworded: cost depends on the adapter, not modeled | 0e3ddb2 |
 
 Totals (31 findings; F22 counts in A and C, F29 in F and G, F26 was a design
 choice with no category): A 5, B 9, C 5, D 8, E 1, F 2, G 2.

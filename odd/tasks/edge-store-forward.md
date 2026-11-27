@@ -188,7 +188,12 @@ touches 2+ non-trivial files).
       ack every own PubAck. Codex one pass per commit: RED 4, GREEN 1.
       Must test that every published message carries
       message_id = (device_id, queue_epoch, seq) (D13c clarification).
-- [ ] T14 Forwarder retry/reconnect behavior, stable message ids.
+- [x] T14 Forwarder retry/reconnect behavior, stable message ids. (D19)
+      Done 2026-11-27. Route: delegated writer. Commits: 87916ea (RED),
+      0e3ddb2 (GREEN). 7 tests; mutants killed: duplicate LinkDown resets or grows
+      the backoff, deadline kept while pending, no reset on LinkUp, connect()
+      raising propagates, start() connecting at once. Codex one pass per
+      commit: RED 3 (D19 design included), GREEN 2 (docs only).
 - [ ] T15 Disk free-space metric in the report; threshold alerts with hysteresis
       optional. (D5)
 - [ ] T16 Runnable simulator / demo entrypoint with structured logs and an
@@ -676,14 +681,13 @@ Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed la
 
 ## Next step
 
-T1-T5b, T11, T12 and T13 done and pushed (last code a80407e). Order: T14 -> T16,
-then T6 and the rest as time allows; demo Mon 2026-11-30 15:00. Next: T14
-forwarder reconnect with backoff (D18 contract: first_delay() once at start,
-next_delay() after each LinkDown, reset() on LinkUp; deadlines on the monotonic
-clock, D8; step's poll bounded by the next deadline, D17g). Before briefing
-(process changes 7, 9, 10): defended design points, composition check, literal
-checklist table; few central tests. Known dependencies for T16: `run()` does not
-catch errors from select/publish/poll (D4 "never a crash loop"); `ack_failures`
-and `foreign_pubacks` go into the counters snapshot; bound the fake broker's
-in-memory history. T18 never before T10.
-Before the demo: T18b walkthrough with Mariano. Discuss the demo UI before T20.
+T1-T5b and T11-T14 done and pushed (last code 0e3ddb2). Demo Mon 2026-11-30 15:00.
+Next: T16 runnable simulator / demo entrypoint with structured logs and an
+in-memory counters snapshot. Decide first (design points, process changes
+7, 9, 10): what the demo shows and how it is driven (CLI script vs the T20 TUI
+question), the `run()` wrapper that catches step errors with backoff (D4
+"never a crash loop"), the counters snapshot (ack_failures, foreign_pubacks,
+drop counters, queue usage), bounding the fake broker's in-memory history,
+how `clock_synced` is decided (open decision, due by T16). Then T18b
+walkthrough with Mariano (not cuttable). T6 and the rest as time allows; T18
+never before T10.
