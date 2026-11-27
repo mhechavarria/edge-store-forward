@@ -58,10 +58,20 @@ Categories:
 | F29 | T5b GREEN, Codex 1 | claimed the `>=` / `>` mutant survives | G+F | Codex | REJECTED: re-run killed it in 10+ tests. The writer's report had also cited the wrong catching test | de9874e |
 | F30 | T5b GREEN, parent | README: accepted alert/report "never deleted" (ack deletes it on PUBACK) | D | parent | "never deleted before delivery (D1)" | de9874e |
 | F31 | T5b GREEN, parent | README: drift + full disk "fails open"; observed: the repair succeeds in place | D | parent | reworded to the observed behavior | de9874e |
+| F32 | T12 design, Codex 1 | transport port would report the MQTT packet id (per connection, reused) instead of the D13(c) identity | A | Codex | port carries `(device_id, queue_epoch, seq)`; adapter keeps a private packet-id map | pending D16 |
+| F33 | T12 design, Codex 1 | `poll_acks()` alone loses the relative order of PUBACKs and link cuts; busy-poll implied | C | Codex | one ordered event stream `poll(timeout) -> [PubAck, LinkDown, LinkUp]`, bounded wait | pending D16 |
+| F34 | T12 design, Codex 1 | in-flight messages on a link cut had no defined state | C | Codex | uncertain, not failed: nothing deleted, same ids eligible for resend; T14 tests ack-before-cut, cut-before-ack, duplicate ack | pending D16 |
+| F35 | T12 design, Codex 1 | a late PUBACK from a previous connection could ack the wrong row through packet-id reuse | C | Codex | connection generation on every event; stale events dropped | pending D16 |
+| F36 | T12 design, Codex 1 | where ack accounting runs was unstated; a transport callback would touch SQLite and D2 off the owner thread | A | Codex | drain events on the forwarder thread, one `queue.ack(seqs)` (D2 in the same transaction) | pending D16 |
+| F37 | T12 design, Codex 1 | correctness could silently depend on the MQTT persistent session | C | Codex | SQLite queue plus stable id is authoritative; session policy chosen and tested | pending D16 |
 
 Totals (31 findings; F22 counts in A and C, F29 in F and G, F26 was a design
 choice with no category): A 5, B 9, C 5, D 8, E 1, F 2, G 2.
 By finder: Codex 23 (2 of them rejected), parent 7, writer 1.
+
+T12 design (F32-F37, 6 findings): A 2, C 4, all by Codex on one pass. The
+parent had written every one of these questions into the Codex prompt and had
+not answered them in its own proposal before presenting it (root cause 7).
 
 ## Root causes
 
@@ -83,6 +93,11 @@ By finder: Codex 23 (2 of them rejected), parent 7, writer 1.
    explicitly. The questions that found it were asked at review time, not at
    writing time.
 
+7. **The checks applied to code, not to design proposals, and only to disk.**
+   The parent presented a design option (T12 transport port) without running
+   the constraint sweep or the device checklist on it, and the checklist had no
+   network items because it grew out of queue tasks (F32-F37).
+
 Reviewers are also wrong sometimes (F18, F29): a finding is a claim to verify,
 not a verdict.
 
@@ -93,7 +108,10 @@ not a verdict.
 2. **Device-conditions checklist**, answered per task: reboot and power loss,
    disk full, database from the previous schema, a second connection writing,
    large volume (memory and transaction length), failure at each step of a
-   transaction.
+   transaction. Network block (added 2026-11-27, F32-F37): link cut at each
+   step (before publish, in flight, after PUBACK, before the ack commit);
+   duplicate, late and out-of-order events; reconnect with state from the
+   previous connection; which thread touches which resource.
 3. **Mutant-first RED.** Each new test names the wrong implementation it kills.
    Mandatory categories: position (first, middle, last), duplicates, one-shot
    iterables, boundaries (equal and +/-1), deterministic concurrent
@@ -106,8 +124,15 @@ not a verdict.
 6. **Parent reads the diff before Codex** and re-runs one reported mutant at
    random.
 
+7. **Design points pass the same checks** (from 2026-11-27, F32-F37). Before
+   presenting a design option to Mariano, the parent answers the constraint
+   sweep and the device checklist for it and shows the option already
+   defended. Codex is asked afterwards, for what neither saw.
+
 Codex stays (2 passes by default). The goal is to move it from finding to
-confirming.
+confirming. Trial from T12 on (Mariano, 2026-11-27): one Codex pass per
+commit, relying on the shift-left changes above; revert to two if pass-1
+findings in A, B or C do not drop.
 
 ## How we will measure it
 
@@ -124,3 +149,4 @@ brackets):
 | T4 (baseline) | 4 | 2 | - | A, B, D | |
 | T5a (baseline) | 2 | 5 [+1] | 3 | A, B, C, D | GREEN pass 1 said COMMIT; pass 3 found F22 |
 | T5b (baseline) | 3 [+1] | 1 | - | B, C | one pass-1 item (F26) was a design choice |
+| T12 design | 6 | - | - | A, C | design proposal, before process change 7; parent had the questions unanswered |

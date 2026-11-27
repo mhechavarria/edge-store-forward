@@ -165,7 +165,7 @@ touches 2+ non-trivial files).
 - [ ] T10 Publish-rate limiter, default 90/s. NOT cuttable: it is the defense
       against the undocumented PUBACK-after-discard behavior. (D9)
 - [ ] T11 Backoff: exponential + full jitter, injectable RNG and monotonic clock, cap.
-- [ ] T12 Transport port and fake broker: PUBACK, dedupe, link cuts. (D1)
+- [ ] T12 Transport port and fake broker: PUBACK, dedupe, link cuts. (D1, D16)
 - [ ] T13 Forwarder happy path: priority drain, in-flight window 10, delete only
       on PUBACK. (D1, D9)
       Must test that every published message carries
@@ -389,6 +389,42 @@ Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed la
   because of the reports). Confirmed by Mariano.
 - T5 design conversation CLOSED 2026-11-26: D11-D15 decided; T5 RED can start.
 
+### T12 design conversation (2026-11-27, Codex consulted)
+
+- D16 Transport port: non-blocking publish plus one ordered event stream.
+  `publish(message)` returns at once; the forwarder calls
+  `poll(timeout) -> list[PubAck | LinkDown | LinkUp]` with a bounded blocking
+  wait (no busy-poll). Real adapters receive PUBACKs on their own network thread
+  and only enqueue events into a thread-safe queue; they never touch SQLite.
+  Proposed by the parent (option B), confirmed by Codex and Mariano. Refinements,
+  all proposed by Codex (F32-F37) unless noted:
+  (a) Events carry the D13(c) identity (device_id, queue_epoch, seq), never the
+      MQTT packet id, which is per connection and reused. The adapter keeps a
+      private packet-id -> message-id map.
+  (b) PUBACKs and link changes travel in the same stream, so their relative
+      order is preserved.
+  (c) On LinkDown every in-flight message is uncertain, not failed: nothing is
+      deleted, the same ids become eligible for resend after backoff, and
+      duplicates are expected (cloud dedupe, D1, D13(c)). T14 tests ack-before-cut,
+      cut-before-ack and a duplicate ack.
+  (d) Every event carries a connection generation; events from an older
+      generation are dropped, so a reused packet id cannot ack the wrong row.
+  (e) The forwarder thread owns the queue connection (resolves the threading
+      open decision). It drains the events and makes one `queue.ack(seqs)` call,
+      where delete and D2 accounting share one transaction. No ack or budget
+      work in a transport callback.
+  (f) Correctness never depends on the MQTT persistent session: the SQLite
+      queue plus the stable id is authoritative; library retransmission is only
+      an optimization. Session policy: clean session (proposed by the parent),
+      so the broker drops the old session on reconnect and everything is resent
+      from the queue; the generation in (d) stays as cheap insurance. Library
+      behaviour of clean session in paho/awscrt is from memory, NOT verified:
+      check it when building the real adapter (T18).
+  Rejected: (A) blocking publish that waits for its PUBACK: one message in
+  flight, kills the in-flight window of 10 (D9) on a slow SIM link. (C) an
+  on_puback callback that acks the queue: runs on the network thread, collides
+  with sqlite3 check_same_thread and with single-writer reasoning.
+
 ## Acceptance criteria
 
 - `pytest` passes from a clean checkout.
@@ -415,8 +451,7 @@ Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed la
 - How the device decides `clock_synced` (D8 defines the flag, no task built the real
   source: systemd NTPSynchronized, adjtimex, or GNSS). T3 ships only the DeviceClock
   port with a fake. Decide by T16 (simulator).
-- Threading: sqlite3 connections default to check_same_thread=True; decide which
-  thread owns the queue connection before the forwarder (T13).
+- (Threading resolved by D16(e): the forwarder thread owns the queue connection.)
 - Demo UI / TUI (T20): not discussed yet.
 - Delivery strategy: forecast now well above ~900 lines (20 tasks), above the ~400 budget.
   Default `ask-on-risk`; solo repo, PR slicing not decided.
