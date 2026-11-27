@@ -64,21 +64,26 @@ Categories:
 | F35 | T12 design, Codex 1 | a late PUBACK from a previous connection could ack the wrong row through packet-id reuse | C | Codex | connection generation on every event; stale events dropped | pending D16 |
 | F36 | T12 design, Codex 1 | where ack accounting runs was unstated; a transport callback would touch SQLite and D2 off the owner thread | A | Codex | drain events on the forwarder thread, one `queue.ack(seqs)` (D2 in the same transaction) | pending D16 |
 | F37 | T12 design, Codex 1 | correctness could silently depend on the MQTT persistent session | C | Codex | SQLite queue plus stable id is authoritative; session policy chosen and tested | pending D16 |
-| F38 | T12 RED, Codex 1 | `StoredMessage` docstring still called `seq` the dedupe id (stale since T5b) | A | Codex | docstring points to `MessageId` (D13c) | pending T12 RED |
-| F39 | T12 RED, Codex 1 | release_deliveries test never asserted the PUBACK after delivery | B | Codex | asserts PubAck events | pending T12 RED |
-| F40 | T12 RED, Codex 1 | release_deliveries count boundaries 0 / exact / over untested | B | Codex | parametrized 0-4 over 3 | pending T12 RED |
-| F41 | T12 RED, Codex 1 | mutant: stale held PUBACKs do not consume the release count | B | Codex | dedicated test | pending T12 RED |
-| F42 | T12 RED, Codex 1 | mutant: reboot keeps traffic held on the wire | B | Codex | dedicated test | pending T12 RED |
-| F43 | T12 RED, Codex 1 | no-sleep poll test blind to Condition.wait / Event.wait | B | Codex | patches sleep, waits, Thread.start, Queue.get, select | pending T12 RED |
-| F44 | T12 RED, Codex 1 | 28 of 34 RED tests failed in the shared connect() fixture, not the targeted step | B | Codex | helper called in the test body | pending T12 RED |
-| F45 | T12 RED, Codex 1 | no scriptable out-of-order PUBACKs | C | Codex | `release_puback(message_id)` | pending T12 RED |
-| F46 | T12 RED, Codex 1 | no partial mid-batch delivery then cut | C | Codex | dedicated test | pending T12 RED |
-| F47 | T12 RED, Codex 1 | no cut after the ack is polled but before queue.ack | C | Codex | port-level test; T14 resends | pending T12 RED |
-| F48 | T12 RED, Codex 1 | connect() missing from the port; reconnect owner undecided | E | Codex | D16(j), connect-failure tests | pending T12 RED |
-| F49 | T12 RED, Codex 1 | poll docstring: stale-PubAck rule imprecise | D | Codex | "never after a newer LinkUp" | pending T12 RED |
-| F50 | T12 RED, Codex 1 | port docstring invented topic derivation from device_id | D | Codex | marked undecided, T18 | pending T12 RED |
-| F51 | T12 RED, Codex 1 | fake docstring: generation kept on reboot vs real adapter reset | D | Codex | D16(k): reset to 0 | pending T12 RED |
-| F52 | T12 RED, Codex 1 | volume test claimed to prove non-quadratic behavior | D | Codex | "not a performance claim" | pending T12 RED |
+| F38 | T12 RED, Codex 1 | `StoredMessage` docstring still called `seq` the dedupe id (stale since T5b) | A | Codex | docstring points to `MessageId` (D13c) | 7018c7d |
+| F39 | T12 RED, Codex 1 | release_deliveries test never asserted the PUBACK after delivery | B | Codex | asserts PubAck events | 7018c7d |
+| F40 | T12 RED, Codex 1 | release_deliveries count boundaries 0 / exact / over untested | B | Codex | parametrized 0-4 over 3 | 7018c7d |
+| F41 | T12 RED, Codex 1 | mutant: stale held PUBACKs do not consume the release count | B | Codex | dedicated test | 7018c7d |
+| F42 | T12 RED, Codex 1 | mutant: reboot keeps traffic held on the wire | B | Codex | dedicated test | 7018c7d |
+| F43 | T12 RED, Codex 1 | no-sleep poll test blind to Condition.wait / Event.wait | B | Codex | patches sleep, waits, Thread.start, Queue.get, select | 7018c7d |
+| F44 | T12 RED, Codex 1 | 28 of 34 RED tests failed in the shared connect() fixture, not the targeted step | B | Codex | helper called in the test body | 7018c7d |
+| F45 | T12 RED, Codex 1 | no scriptable out-of-order PUBACKs | C | Codex | `release_puback(message_id)` | 7018c7d |
+| F46 | T12 RED, Codex 1 | no partial mid-batch delivery then cut | C | Codex | dedicated test | 7018c7d |
+| F47 | T12 RED, Codex 1 | no cut after the ack is polled but before queue.ack | C | Codex | port-level test; T14 resends | 7018c7d |
+| F48 | T12 RED, Codex 1 | connect() missing from the port; reconnect owner undecided | E | Codex | D16(j), connect-failure tests | 7018c7d |
+| F49 | T12 RED, Codex 1 | poll docstring: stale-PubAck rule imprecise | D | Codex | "never after a newer LinkUp" | 7018c7d |
+| F50 | T12 RED, Codex 1 | port docstring invented topic derivation from device_id | D | Codex | marked undecided, T18 | 7018c7d |
+| F51 | T12 RED, Codex 1 | fake docstring: generation kept on reboot vs real adapter reset | D | Codex | D16(k): reset to 0 | 7018c7d |
+| F52 | T12 RED, Codex 1 | volume test claimed to prove non-quadratic behavior | D | Codex | "not a performance claim" | 7018c7d |
+| F53 | T12 GREEN, Codex 1 | `reboot()` kept the hold flags with no way to turn them off: a hold before a reboot holds every later publish (distorts T14) | C | Codex | flags kept on purpose (environment, not device) + `resume_deliveries` / `resume_pubacks`, tests | pending T12 GREEN |
+| F54 | T12 GREEN, Codex 1 | 3 lifecycle mutants survived: reboot resets hold flags / network switch / stale counter | B | Codex | one test per field (lifecycle inventory), each mutant re-run and killed | pending T12 GREEN |
+| F55 | T12 GREEN, Codex 1 | README said the forwarder "talks" / "calls" `connect()`; no forwarder exists | D | Codex | future tense | pending T12 GREEN |
+| F56 | T12 GREEN, parent | the parent SAW the hold flags survive reboot while reading the diff, judged it fine, and did not raise it or ask for a test | F | parent (self) | process change 8 | pending T12 GREEN |
+| F57 | T12 GREEN, parent | README cited line numbers of the private, moving decisions doc; no other section does | D | parent | references removed | pending T12 GREEN |
 
 Totals (31 findings; F22 counts in A and C, F29 in F and G, F26 was a design
 choice with no category): A 5, B 9, C 5, D 8, E 1, F 2, G 2.
@@ -93,6 +98,11 @@ changes 1-7): A 1, B 6, C 3, D 4, E 1. The writer had answered the sweep,
 the checklist and mutant naming all PASS; Codex still found 15. The fix
 round was not re-reviewed by Codex (one-pass trial); the parent re-ran the
 suite and read two of the new tests.
+
+T12 GREEN (F53-F57, one Codex pass): Codex B 1, C 1, D 1; parent D 1, F 1.
+The parent's own diff read had seen F53 and let it pass (F56). The first
+Codex launch failed: `-m pytest` in the prompt text was parsed by the Codex
+runtime as a model flag; keep command lines with `-m` out of Codex prompts.
 
 ## Root causes
 
@@ -118,6 +128,11 @@ suite and read two of the new tests.
    The parent presented a design option (T12 transport port) without running
    the constraint sweep or the device checklist on it, and the checklist had no
    network items because it grew out of queue tasks (F32-F37).
+8. **State was checked by what changes, never by inventory.** The reboot item
+   asked "what is lost", so the writer listed what dies and never classified
+   the remaining fields; the mutant categories had no lifecycle entry, so no
+   mutant targeted what must survive. The parent saw one such field and judged
+   it silently (F53, F54, F56).
 
 Reviewers are also wrong sometimes (F18, F29): a finding is a claim to verify,
 not a verdict.
@@ -132,11 +147,16 @@ not a verdict.
    transaction. Network block (added 2026-11-27, F32-F37): link cut at each
    step (before publish, in flight, after PUBACK, before the ack commit);
    duplicate, late and out-of-order events; reconnect with state from the
-   previous connection; which thread touches which resource.
+   previous connection; which thread touches which resource. Lifecycle
+   inventory (added 2026-11-27, F53-F56): for every stateful object, list
+   EVERY field and classify it per event (reboot, reconnect, cut): dies with
+   the process, or lives outside it. One test per field and event, both
+   directions.
 3. **Mutant-first RED.** Each new test names the wrong implementation it kills.
    Mandatory categories: position (first, middle, last), duplicates, one-shot
    iterables, boundaries (equal and +/-1), deterministic concurrent
-   interleave, schema upgrade.
+   interleave, schema upgrade, lifecycle (each field reset when it must
+   survive, or kept when it must die, on reboot / reconnect / cut).
 4. **Writer self-review before handoff**, with the same questions Codex will
    get, each answered PASS or finding.
 5. **Backed claims in docs.** Every README sentence cites code or a test; every
@@ -149,6 +169,9 @@ not a verdict.
    presenting a design option to Mariano, the parent answers the constraint
    sweep and the device checklist for it and shows the option already
    defended. Codex is asked afterwards, for what neither saw.
+8. **Nothing noticed is judged silently** (from 2026-11-27, F56). Whatever the
+   parent notices while reading a diff goes on the findings list with a
+   position, even when the position is "this is fine"; Mariano sees it.
 
 Codex stays (2 passes by default). The goal is to move it from finding to
 confirming. Trial from T12 on (Mariano, 2026-11-27): one Codex pass per
@@ -172,3 +195,4 @@ brackets):
 | T5b (baseline) | 3 [+1] | 1 | - | B, C | one pass-1 item (F26) was a design choice |
 | T12 design | 6 | - | - | A, C | design proposal, before process change 7; parent had the questions unanswered |
 | T12 RED | 15 | - | - | A, B, C, D, E | one-pass trial; writer self-review said PASS on every item |
+| T12 GREEN | 3 | - | - | B, C, D | parent missed 2 more (F56 seen and not raised, F57) |

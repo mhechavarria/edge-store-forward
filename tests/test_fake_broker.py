@@ -1,10 +1,6 @@
-"""T12 RED: the scripted fake broker and the transport port (D1, D16).
+"""T12: the scripted fake broker and the transport port (D1, D16).
 
-RED convention (as in test_sqlite_queue.py): every test is xfail with
-raises=NotImplementedError, so a TypeError from a bad call or an
-AssertionError from a wrong result is a real failure, not hidden. The GREEN
-commit removes `pytestmark`. Each docstring names the wrong implementation the
-test kills.
+Each docstring names the wrong implementation the test kills.
 """
 
 import queue
@@ -17,10 +13,6 @@ import pytest
 from edge_store_forward.adapters.fake_broker import FakeBroker
 from edge_store_forward.domain.message import MessageId
 from edge_store_forward.ports.transport import LinkDown, LinkUnavailable, LinkUp, PubAck
-
-pytestmark = pytest.mark.xfail(
-    strict=True, raises=NotImplementedError, reason="T12 not implemented"
-)
 
 
 def mid(seq, device="dev-1", epoch="epoch-A"):
@@ -37,8 +29,7 @@ def connected(broker):
 
     A helper called in the test body, not a fixture: a fixture failure shows as
     an ERROR in setup instead of in the test that needs the link. Every
-    scenario with a link needs `connect()` as its first step, so under the RED
-    stubs these tests fail at that call; the tests that target connect()
+    scenario with a link needs `connect()` as its first step, so the tests that target connect()
     itself are test_connect_* below.
     """
     broker.connect()
@@ -592,6 +583,99 @@ def test_reboot_resets_the_generation_to_zero(broker):
     up.reboot()
     up.connect()
     assert up.poll(0) == [LinkUp(1)]
+
+
+# --- lifecycle inventory: every field across reboot and cut (F53-F55) ---
+#
+# Dies with the process (reboot): link up, generation, wire, held PUBACKs,
+# unpolled events (tests above). Lives outside the device and survives a
+# reboot: the scripted network switch, the hold flags (broker/link behavior),
+# the broker's deliveries and the test-side stale counter (tests below).
+
+
+def test_reboot_keeps_the_hold_flags(broker):
+    """Kills a reboot that resets hold_deliveries / hold_pubacks: they script
+    the link and the broker, not the device."""
+    up = connected(broker)
+    up.hold_deliveries()
+    up.hold_pubacks()
+    up.reboot()
+    up.connect()
+    up.poll(0)
+    up.publish(mid(1), b"x")
+    assert up.deliveries == ()
+    up.release_deliveries()
+    assert [d.message_id for d in up.deliveries] == [mid(1)]
+    assert up.poll(0) == []
+    up.release_pubacks()
+    assert up.poll(0) == [PubAck(mid(1), 1)]
+
+
+def test_reboot_keeps_the_network_switch(broker):
+    """Kills a reboot that turns the network back on: the network is outside
+    the device."""
+    up = connected(broker)
+    up.set_network_available(False)
+    up.reboot()
+    up.connect()
+    assert up.poll(0) == [LinkDown(0)]
+
+
+def test_reboot_keeps_the_stale_puback_counter(broker):
+    """Kills a reboot that zeroes stale_pubacks_dropped: it is the test's
+    observation, not device state."""
+    up = connected(broker)
+    up.hold_pubacks()
+    up.publish(mid(1), b"x")
+    up.cut()
+    up.release_pubacks()
+    assert up.stale_pubacks_dropped == 1
+    up.reboot()
+    assert up.stale_pubacks_dropped == 1
+
+
+def test_cut_keeps_the_hold_flags_and_the_network_switch(broker):
+    """Kills a cut that resets the hold flags or flips the network switch."""
+    up = connected(broker)
+    up.hold_deliveries()
+    up.hold_pubacks()
+    up.cut()
+    up.connect()
+    up.poll(0)
+    up.publish(mid(1), b"x")
+    assert up.deliveries == ()
+    up.set_network_available(False)
+    up.cut()
+    up.connect()
+    assert up.poll(0) == [LinkDown(2), LinkDown(2)]
+
+
+def test_resume_deliveries_turns_holding_off_without_releasing(broker):
+    """Kills a resume that also releases the wire, or that does not turn the
+    hold off for later publishes."""
+    up = connected(broker)
+    up.hold_deliveries()
+    up.publish(mid(1), b"x")
+    up.resume_deliveries()
+    assert up.deliveries == ()
+    up.publish(mid(2), b"x")
+    assert [d.message_id for d in up.deliveries] == [mid(2)]
+    up.release_deliveries()
+    assert [d.message_id for d in up.deliveries] == [mid(2), mid(1)]
+
+
+def test_resume_pubacks_turns_holding_off_without_releasing(broker):
+    """Kills a resume that also releases held PUBACKs, or that does not turn
+    the hold off for later deliveries."""
+    up = connected(broker)
+    up.hold_pubacks()
+    up.publish(mid(1), b"x")
+    up.resume_pubacks()
+    assert up.poll(0) == []
+    up.publish(mid(2), b"x")
+    assert up.poll(0) == [PubAck(mid(2), 1)]
+    up.release_pubacks()
+    assert up.poll(0) == [PubAck(mid(1), 1)]
 
 
 def test_volume_keeps_order_and_counts(broker):

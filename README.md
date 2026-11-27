@@ -39,17 +39,19 @@ that implements it lands. Index:
 | D13 | Two persistent, never-reset log-loss counters, plus a `queue_epoch` that identifies the queue. |
 | D14 | An accepted alert is never deleted before delivery (the PUBACK, D1); admission of a new alert can be rejected. |
 | D15 | A batch is admitted all or nothing, and a batch holds a single class. |
+| D16 | The transport is a port: non-blocking `publish`, `connect`, and one ordered event stream of PUBACKs and link changes, each stamped with a connection generation. |
 
 ### D1: the delivery boundary is the PUBACK
 
 A message is deleted from the queue only after the broker acknowledges it
 (MQTT QoS 1 PUBACK). Delivery is at-least-once: if the link drops after the
 broker accepted a message but before the PUBACK arrives, the message is sent
-again. Duplicates are possible, so every message keeps its `seq`, which is the
-dedupe id for the consumer. The full dedupe id is `(device_id, queue_epoch, seq)`;
-see D13 for why `queue_epoch` is part of it. The forwarder will stamp that id on
-each message at publish time; the forwarder is a later task and does not exist
-yet. The queue provides `seq` and `queue_epoch` today.
+again. Duplicates are possible, so a resend must carry the same id. The dedupe id is
+`MessageId(device_id, queue_epoch, seq)` (`domain/message.py`); see D13 for why
+`queue_epoch` is part of it. The queue provides `seq` and `queue_epoch` today.
+The forwarder, a later task, will build the `MessageId` at publish time; no
+forwarder code exists yet. The transport port that carries it is described under
+D16.
 
 PUBACK means the broker accepted the message, not that the cloud processed it.
 Durability after that point is the cloud's job (rule error actions and an
@@ -323,3 +325,59 @@ a full filesystem. Under a genuine `SQLITE_FULL` the usage repair rewrites three
 small rows in place and succeeds (`test_usage_repair_under_a_real_sqlite_full_rewrites_in_place`);
 open fails with an explicit error only if the repair itself cannot write. Finer
 handling of drift together with a full disk is deferred to the same later task.
+
+### D16: the transport port and the fake broker
+
+The forwarder (T13, not built yet) will talk to the link through `Transport` (`ports/transport.py`):
+
+- `publish(message_id, payload)` returns at once. While the link is down it
+  raises `LinkUnavailable` and nothing enters flight
+  (`test_publish_before_any_connect_raises_and_records_nothing`,
+  `test_publish_after_cut_raises_and_nothing_is_buffered_for_reconnect`).
+- `connect()` returns at once and the attempt ends in `LinkUp(n+1)`, or in
+  `LinkDown(n)` with the generation unchanged
+  (`test_connect_when_network_is_unavailable_emits_link_down_with_same_generation`,
+  `test_failed_reconnect_keeps_the_generation_of_the_last_connection`). The
+  forwarder will call it, so the backoff (T11) is ours and testable with an
+  injected clock and RNG (D8).
+- `poll(timeout)` returns PUBACKs and link changes in one list, in the order
+  they happened (`test_events_come_out_in_the_order_they_happened`).
+- A PUBACK names the message by `MessageId`, not by an MQTT packet id, and
+  carries the connection generation. The fake drops a PUBACK from an older
+  generation, or one released while the link is down, before it reaches the
+  stream, and counts it (`test_stale_puback_from_previous_generation_is_dropped_after_reconnect`,
+  `test_stale_puback_two_generations_back_is_dropped`,
+  `test_packet_id_reuse_across_generations_acks_the_new_publish_once`).
+
+What a cut means. After `LinkDown` every message still in flight is uncertain,
+not failed: the broker may or may not have received it, and the port reports
+neither. The fake can script both cases, the message lost on the wire
+(`test_cut_before_broker_receipt_loses_the_message`) and the message received
+with its PUBACK never delivered
+(`test_held_puback_then_cut_gives_link_down_and_no_puback`). A PUBACK the
+forwarder has already polled is not emitted again
+(`test_ack_already_polled_is_not_re_emitted_after_a_cut`). When the
+forwarder deletes the row is future work (T13/T14): `SqliteQueue.ack` deletes
+only the seqs it is given. A resend of the same id is
+recorded as a duplicate by the fake while the consumer view counts it once
+(`test_resend_after_cut_records_a_duplicate_and_consumer_counts_it_once`).
+
+The fake (`adapters/fake_broker.py`) is single-threaded and fully scripted: the
+test connects, cuts, holds and releases deliveries and PUBACKs (also out of
+order, `test_pubacks_can_be_released_out_of_publish_order`), and reboots the
+device (`test_reboot_loses_traffic_still_on_the_wire`). `poll` never waits
+(`test_poll_with_a_long_timeout_never_waits_or_starts_threads`). It does not
+deduplicate deliveries, so a test can assert that duplicates happened and that
+no id is missing (`FakeBroker.deliveries`, `FakeBroker.consumer_ids`). It keeps
+every delivery in memory, so it is meant for tests and short simulator runs.
+
+Not built yet: the forwarder, the real MQTT adapter, and the rate and in-flight
+limits (D9), which the fake does not enforce. Two behaviors are from memory and
+unverified: that IoT Core does not deduplicate QoS 1 deliveries, and what a
+clean MQTT session does on reconnect.
+
+Rejected: a blocking `publish` that waits for its PUBACK, because it allows one
+message in flight and defeats the in-flight window (D9). Rejected: accepting a publish
+while the link is down and letting the library buffer it, because that relies on
+the MQTT session. Rejected: adapter auto-reconnect, because the
+backoff would not be ours or testable.

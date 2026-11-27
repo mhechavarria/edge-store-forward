@@ -200,8 +200,8 @@ Reviewed point by point after a Codex critique. Confirmed decisions:
   persistence. Delete on PUBACK. Cloud-side durability is the cloud's job (rule
   error actions, idempotent consumer deduping by message_id). No app-level ack:
   it adds complexity and spends SIM data. README states the boundary explicitly.
-  [Amended 2026-11-26 by D13(c): message_id = (device_id, queue_epoch, seq). The
-  README D1 section still says (device_id, seq); fix it when queue_epoch lands.]
+  [Amended 2026-11-26 by D13(c): message_id = (device_id, queue_epoch, seq).
+  README D1 updated in T12 GREEN.]
 - D2 Two controls: token bucket (rate, protects the link, in memory) plus a
   persistent billing-period budget (volume, protects the bill). Budget limit and
   alert reserve come from config (fixed, in memory). Bytes used persist in SQLite,
