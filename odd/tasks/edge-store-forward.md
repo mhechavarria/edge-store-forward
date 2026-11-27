@@ -158,6 +158,23 @@ touches 2+ non-trivial files).
       fails because the disk is full a retryable condition (backoff plus a
       signal), never a process exit: that is where D4's "never a crash loop"
       is actually guaranteed (D4 amendment).
+      [Rewritten 2026-11-27, T16 point 3, findings F81-F87:] two parts.
+      (a) Bootstrap supervisor: retries the queue open and the `Forwarder`
+      construction, since the open fails before a `Forwarder` exists (F81).
+      (b) Runtime containment around `start()` and the loop: catch
+      `Exception`, never `BaseException`; wait with `stop.wait(delay)`
+      (StopSignal gains `wait`, shaped like `threading.Event`); its OWN
+      backoff, not the reconnect one (D18/D19 stay untouched), with a
+      positive floor, because full jitter can draw 0 and `wait(0)` repeated
+      is the tight loop this exists to prevent (F82); reset after one good
+      step; total and consecutive `step_failures`, last error, an unhealthy
+      signal, and an escalation threshold for a persistent error such as a
+      corrupt db (F83). Boundary: `start()`, clock reads, `poll`, queue reads,
+      `queue_epoch`, `publish`, retry scheduling after `LinkDown`,
+      `stop.is_set()`/`wait()`, and the wrapper's own logging (F84). A
+      `publish` raising other than `LinkUnavailable` means acceptance unknown:
+      keep the row, resend the same id, a duplicate is possible and a loss is
+      not (F86).
 - [ ] T7 Scheduler: strict priority plus the every-N starvation rule. (D7)
 - [ ] T8 Byte token bucket on an injectable monotonic clock. (D2, D8)
 - [ ] T9 Persistent billing-period budget, alert reserve, atomic ack accounting;
@@ -515,7 +532,8 @@ Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed la
       then, if up, fill the free window slots through the scheduler and
       publish; LinkUnavailable stops the fill and that message is not in
       flight (D16g). `run(stop)` is a thin loop for the simulator (T16), not
-      used by tests. `device_id` is a constructor argument (rejected: adding it
+      used by tests. [Amended 2026-11-27, T16 point 2: the simulator drives
+      `step` directly; `run` is the production loop, its error containment is T6.] `device_id` is a constructor argument (rejected: adding it
       to the closed, validated Config for one field). T13 calls `connect()`
       once at start; reconnect with backoff after LinkDown is T14.
       [Amended 2026-11-27 by D19(b): start() schedules a jittered first attempt.]
@@ -629,6 +647,95 @@ Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed la
   by the T14 GREEN writer, F78), not the total: over a long outage the
   uncounted traffic grows linearly with time (Codex, F76). README line.
 
+## T16 design conversation (2026-11-27)
+
+Point by point with Mariano; Codex on point 3. Process change 11 (mandatory
+pre-proposal form) from point 4 on.
+
+- Point 1, what the demo shows: two scenes. (a) a link cut mid-batch: of a
+  3-message batch, message 1 reaches the broker and loses its PUBACK in the
+  cut, messages 2 and 3 are lost on the wire (`hold_deliveries`,
+  `release_deliveries(1)`, `cut`; no fake-broker change). The device cannot
+  tell them apart, none had a PUBACK, so it resends all three with the same
+  ids: the broker sees message 1 twice (dedupe absorbs it) and 2 and 3 once.
+  That is why at-least-once needs dedupe (D1). (b) an alert overtaking logs
+  with a loaded queue. More scenes may be added later. [Amended at point 4
+  to "batch in flight" on a wrong premise (F90, F100): the parent said
+  mid-batch was not showable; `_fill` does publish a whole batch in one
+  `step`, but the fake's wire controls split it on the broker side. Reverted
+  the same day.]
+- Point 2, how it is driven: a deterministic scene script
+  (`python -m edge_store_forward.demo cut|priority`), simulated monotonic
+  clock, seeded jitter, one structured log line per event in simulated time,
+  a counters snapshot at the end of each scene. Scenes call `step()` directly.
+  Scenes are short and bounded, so the fake broker's history stays bounded;
+  no run-forever mode. The TUI (T20) stays optional on top of the same
+  scenes. Cost accepted: it looks recorded, not live; the clock is a port
+  (D8), so production plugs in the real monotonic clock with the same
+  forwarder code.
+- Point 3, the `run()` wrapper: out of T16 (the demo never calls `run`),
+  into T6, rewritten there with F81-F87. Crash claim, narrowed (F85): a
+  process crash does not lose accepted, still-queued alerts or reports;
+  unacked or uncertain rows resend with the same id; logs keep their
+  best-effort contract; assumes committed SQLite transactions and an intact
+  database and filesystem. `ack_failures` and `foreign_pubacks` are
+  process-lifetime counters, labeled so in the snapshot; `step_failures`
+  gets the same label once T6 builds it (F87).
+- D18 improvement noted in the README, not built (PoC): a floor under the
+  reconnect delay, `floor_s + uniform(0, ceiling)`, never `max(floor_s, ...)`.
+- Point 4, the counters snapshot: built by the demo from existing getters, no
+  new domain counters, one structured line in five groups:
+  `persistent_queue` (`logs_dropped`, `log_bytes_dropped`, `queue_epoch` as
+  identity, `queued_payload_bytes` and `queued_messages` per class),
+  `configured_limits` (`payload_cap_bytes` per class from Config),
+  `process_counters` (`ack_failures`, `foreign_pubacks`), `process_state`
+  (`generation`, in-flight and delete-pending counts),
+  `fake_broker_observation` (this broker instance, not device telemetry:
+  deliveries, unique ids, `duplicate_deliveries`, `stale_pubacks_dropped`).
+  Payload bytes are not file size nor a disk metric (T15). Not shown because
+  not built: SIM budget (T9), publish rate (T10), disk metric (T15),
+  `step_failures` (T6). The snapshot summarizes; the proof is in the log
+  lines, which print class and the full message id (resend of the same id on
+  a new generation; the alert delivered before the remaining queued logs,
+  through the next free window slot, never preempting what is in flight). Determinism claim: same logical trace and
+  counts every run except `queue_epoch` and anything containing it; the
+  demo injects a deterministic `DeviceClock` (enqueue stamps wall time,
+  `clock_synced`, boot id) and prints no temp paths or real timestamps.
+  A read that raises ends the demo, accepted for a demo. Codex: F88-F93.
+- Point 5, `clock_synced`: the demo's deterministic `DeviceClock` (point 4)
+  is the answer for T16: `wall_time` = fixed base + simulated time,
+  `clock_synced=True` always (the scenes are about delivery, not time; False
+  would invite the cloud-side correction, which does not exist), fixed
+  `boot_id` (a future reboot scene must change it), `boottime_ns` from the
+  same simulated source. With a fake wall clock a future T9 billing period
+  would not advance. The real source is NOT built: a production upgrade, as
+  D8 already says for device-side correction. README names the candidates:
+  the kernel (`adjtimex`), systemd `NTPSynchronized` (hypothesis, not
+  verified: that it derives from the kernel's STA_UNSYNC flag), GNSS.
+  Question for Matt: does the robot have GNSS as its time source?
+- Whole-set pass (process change 9), then Codex (F94-F99), all accepted:
+  - Scene (a) test asserts with the FULL message id
+    `(device_id, queue_epoch, seq)`, not just the seq (F94): message 1
+    delivered twice on two generations, messages 2 and 3 once, on the second
+    generation only; the consumer view has each id once.
+  - Each reconnect log line prints the drawn delay and its ceiling, read
+    through a recording seeded `Uniform` that records the bounds and the
+    draw; never a second draw for logging, it would change behavior (F98).
+    Jitter shown honestly; the seed is not chosen to hide a near-0 draw.
+  - Scene (b) choreography: window W=2, at least three logs queued, PUBACKs
+    held so both slots fill with logs, then enqueue the alert, release
+    exactly one PUBACK, assert the alert is delivered before the third log
+    (F97). Claim only strict priority: D7 every-N is T7, not built (F95).
+  - Wording: "next free slot", never "first" or "preempts" (F96).
+  - D15 governs enqueue batches only; a forwarder fill may mix classes
+    (`select_batch(classes=None)`) (F99).
+  - Tests (TDD on, process change 10): one per scene asserting its point,
+    one determinism test comparing structured traces after normalizing
+    every `queue_epoch` occurrence. The demo is an entrypoint/adapter, not
+    domain. One simulated object implements both clock ports.
+  - Out of T16 (gold-plating for Monday): T6 containment, T7 every-N, the
+    TUI, a run-forever mode, more scenes.
+
 ## Acceptance criteria
 
 - `pytest` passes from a clean checkout.
@@ -652,9 +759,8 @@ Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed la
 
 - (Resolved by D3: overflow policy.)
 - (D6 REVISIT closed: kept as written.)
-- How the device decides `clock_synced` (D8 defines the flag, no task built the real
-  source: systemd NTPSynchronized, adjtimex, or GNSS). T3 ships only the DeviceClock
-  port with a fake. Decide by T16 (simulator).
+- (`clock_synced` source resolved at T16 point 5: fake in the demo, real source a
+  production upgrade, GNSS a question for Matt.)
 - (Threading resolved by D16(e): the forwarder thread owns the queue connection.)
 - Demo UI / TUI (T20): not discussed yet.
 - Delivery strategy: forecast now well above ~900 lines (20 tasks), above the ~400 budget.
@@ -682,12 +788,11 @@ Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed la
 ## Next step
 
 T1-T5b and T11-T14 done and pushed (last code 0e3ddb2). Demo Mon 2026-11-30 15:00.
-Next: T16 runnable simulator / demo entrypoint with structured logs and an
-in-memory counters snapshot. Decide first (design points, process changes
-7, 9, 10): what the demo shows and how it is driven (CLI script vs the T20 TUI
-question), the `run()` wrapper that catches step errors with backoff (D4
-"never a crash loop"), the counters snapshot (ack_failures, foreign_pubacks,
-drop counters, queue usage), bounding the fake broker's in-memory history,
-how `clock_synced` is decided (open decision, due by T16). Then T18b
-walkthrough with Mariano (not cuttable). T6 and the rest as time allows; T18
-never before T10.
+T16 design CLOSED 2026-11-27 (points 1-5 plus whole-set pass, section "T16
+design conversation"; findings F81-F99; process change 11, the mandatory
+pre-proposal form). Uncommitted on main: README (D18 floor note, D17 run()
+wording, D7 row), forwarder.py docstring, this doc, review-findings.md.
+Next: T16 RED (two scene tests plus the determinism test), then GREEN, under
+the usual gate (one Codex pass plus Mariano, each commit approved). Then T18b
+walkthrough with Mariano (not cuttable). T6 (rewritten with F81-F87) and the
+rest as time allows; T18 never before T10.

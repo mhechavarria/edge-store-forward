@@ -30,7 +30,7 @@ that implements it lands. Index:
 | D4 | A full disk is a rejection, never a crash loop; old logs are purged to admit an alert. Not built yet: today only the part the queue controls is in place (see the D4 note below). |
 | D5 | Free disk space travels in the periodic report, with a threshold alert on the device. |
 | D6 | SQLite in WAL mode with `synchronous=FULL`; writes are batched to bound fsyncs. |
-| D7 | Strict priority with an every-N rule so logs are never starved. |
+| D7 | Strict priority with an every-N rule so logs are not starved. Not built yet (T7): today it is strict priority, and logs can starve under a sustained report stream. |
 | D8 | Durations use the monotonic clock; the wall clock is only for dates; order comes from a sequence number. |
 | D9 | AWS IoT Core quotas bound the configuration: 128 KB payload, publish rate, in-flight window. The payload ceiling is enforced at enqueue; rate and in-flight limits land in later tasks. |
 | D10 | Compression is out of scope. |
@@ -407,8 +407,10 @@ backoff would not be ours or testable.
 
 `Forwarder` (`domain/forwarder.py`) runs on the one thread that owns the queue
 connection and drains the transport's event stream (D16). `step(timeout)` is
-one loop iteration and what the tests drive; `run(stop)` is a thin loop for the
-simulator (T16).
+one loop iteration and what the tests and the simulator (T16) drive;
+`run(stop)` is a thin loop for the production process. It does not contain
+step errors yet: an exception in `step` ends `run`, and containing it is a
+later task (T6).
 
 - **Scheduler seam.** The forwarder asks a `Scheduler` for the next messages;
   `StrictPriorityScheduler` returns alert, then report, then log, by seq within
@@ -502,6 +504,19 @@ Rejected: folding the backoff into the reconnect task (two decisions in one
 change). Rejected: equal or decorrelated jitter. Full jitter spreads a
 synchronized fleet the most and is the simplest to explain; the others are an
 upgrade path if reconnect latency matters more than spread.
+
+Next improvement, not built in this proof of concept: a floor under the delay,
+`floor_s + uniform(0, ceiling)`. Today the ceiling bounds the delay from above,
+but a draw can be 0, so attempts have no minimum spacing; for a given ceiling
+the expected delay is half of it. A floor adds that minimum: scheduled attempts
+are at least `floor_s` apart, so over a long outage the attempt rate cannot
+exceed one per `floor_s` (in any hour, at most `3600 / floor_s` attempts after
+the first), and the expected delay becomes `floor_s` plus half the ceiling.
+The floor shifts the draw window instead of clamping into it:
+`max(floor_s, uniform(0, ceiling))` would put every draw below the floor on the
+same delay, so the robots that drew low would retry together. The cost is a slower boot (the
+first connect waits at least `floor_s`) and reopening the equal-jitter
+rejection above.
 
 ### D19: reconnecting
 

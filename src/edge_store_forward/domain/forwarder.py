@@ -2,7 +2,8 @@
 
 Single-threaded: the forwarder thread owns the queue connection and drains the
 transport's event stream (D16e). `step(timeout)` is one loop iteration and what
-tests drive; `run(stop)` is a thin loop for the simulator (T16).
+tests and the simulator (T16) drive; `run(stop)` is a thin loop for the
+production process, and containing step errors there is T6.
 
 One `step`, in this order (D17c, e, g, i; D19):
   1. `transport.poll(timeout)`, with `timeout` capped at the reconnect deadline

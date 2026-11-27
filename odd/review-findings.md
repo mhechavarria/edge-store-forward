@@ -107,6 +107,31 @@ Categories:
 | F78 | T14 GREEN, writer | the parent's F76 fix claimed "at most one attempt per cap seconds"; full jitter can draw 0, so only the average is bounded | D | writer | reworded in D19 and the README | 0e3ddb2 |
 | F79 | T14 GREEN, Codex 1 | README "paced retry, not a burst": full jitter can draw 0 | D | Codex | reworded | 0e3ddb2 |
 | F80 | T14 GREEN, Codex 1 | README "each reconnect is CONNECT plus TLS, kilobytes": not backed, a failed attempt may send nothing | D | Codex | reworded: cost depends on the adapter, not modeled | 0e3ddb2 |
+| F81 | T16 design point 3, Codex 1 | the parent's `run()` wrapper cannot cover D4's real case: the queue open fails before the `Forwarder` exists (it receives a built queue); T6 needs a bootstrap supervisor plus runtime containment | A+C | Codex | T6 rewritten in two parts (pending) | - |
+| F82 | T16 design point 3, Codex 1 | the parent proposed a full-jitter step-error backoff: `stop.wait(0)` can repeat, the tight loop the wrapper exists to prevent; the worst-draw question had been applied to the README an hour earlier, not to the parent's own proposal | E+F | Codex (parent's miss) | positive floor on the step-error backoff only (pending, T6) | - |
+| F83 | T16 design point 3, Codex 1 | step-error backoff had no reset and catching forever hides a persistent error (corrupt db): no consecutive count, no unhealthy signal, no escalation | E | Codex | reset after a good step, total and consecutive counts, unhealthy signal, escalation threshold (pending, T6) | - |
+| F84 | T16 design point 3, Codex 1 | the parent's table of uncaught paths in `step` was selective: missed `start()`, clock reads, `stop.is_set()`/`wait()`, `_schedule_retry` after `LinkDown`, and the wrapper's own logging; process change 9 (literal checklist) not run | F | Codex (parent's miss) | full boundary listed for T6 | - |
+| F85 | T16 design point 3, Codex 1 | the parent said in chat "nothing is lost" on a crash: logs are best-effort and process counters reset; no lifecycle inventory was done (process change 8 / root cause 8) | D+F | Codex (parent's miss) | narrowed: accepted alerts and reports survive, unacked rows resend with the same id, logs keep their best-effort contract | - |
+| F86 | T16 design point 3, Codex 1 | `publish` raising something other than `LinkUnavailable` has unknown acceptance: a duplicate is possible, never a loss | E | Codex | note for T6; optional fake-broker mode "accept then raise" | - |
+| F87 | T16 design point 3, Codex 1 | `ack_failures`, `foreign_pubacks`, `step_failures` are process-lifetime counters and must be labeled so | D | Codex | label them in the T16 counters snapshot | - |
+| F88 | T16 design point 4, Codex 1 | the parent's three lifetime labels mixed identity (`queue_epoch`), gauges (usage, in_flight), config (caps) and counters | F | Codex | five groups | - |
+| F89 | T16 design point 4, Codex 1 | `usage()` is payload bytes; unlabeled next to a cap it reads as a disk metric (T15, not built) | D | Codex | `queued_payload_bytes` / `payload_cap_bytes` | - |
+| F90 | T16 design point 4, Codex 1 | point 1 promised a cut "mid-batch": `_fill` publishes a whole batch in one `step`, a cut lands only between steps; point 1 was decided before process change 11 | A+F | Codex | scene renamed "cut with a batch in flight", then REVERTED: the premise was wrong (F100) | - |
+| F91 | T16 design point 4, Codex 1 | aggregate counts do not prove either scene (which ids resent, alert order) | E | Codex | log lines carry class and seq | - |
+| F92 | T16 design point 4, Codex 1 | the fake broker's numbers survive its `reboot()` but not a new instance | D | Codex | label as this broker instance | - |
+| F93 | T16 design point 4, Codex 1 | determinism: enqueue stamps from a separate `DeviceClock` (wall time, clock_synced, boot id), not covered by the simulated monotonic clock; the form caught the epoch but not this | C+F | Codex | inject a deterministic DeviceClock | - |
+| F94 | T16 whole set, Codex 1 | scene (a) test planned on the same `seq`; the identity is the full `(device_id, queue_epoch, seq)` | B | Codex | assert the full id on two generations | - |
+| F95 | T16 whole set, Codex 1 | README decision table: D7 "logs are never starved" stated as built; T7 pending, logs starve today | D | Codex | row marked "Not built yet (T7)" | - |
+| F96 | T16 whole set, Codex 1 | point 4 wording "delivery order with the alert first": in-flight logs are not preempted | D | Codex | "before the remaining queued logs, next free slot" | - |
+| F97 | T16 whole set, Codex 1 | scene (b) underspecified, could pass trivially | B+E | Codex | W=2, 3+ logs, held PUBACKs, release one, alert before the third log | - |
+| F98 | T16 whole set, Codex 1 | the parent's "log the drawn delay and ceiling" had no seam: `Backoff` hides the ceiling | E | Codex | recording seeded `Uniform`; no second draw | - |
+| F99 | T16 whole set, Codex 1 | the parent's prompt implied D15 makes forwarder batches single-class; it governs enqueue only | F | Codex | wording | - |
+| F100 | T16 docs commit, parent | at point 4 the parent marked Codex's F90 "verified" after reading only the half that confirmed it (`_fill` publishes a whole batch per step); the negative half ("the fake cannot cut after N") was false: `hold_deliveries` + `release_deliveries(1)` + `cut` split a batch on the broker side; the fake's API and docstring were already in the session; Mariano decided the rename on that premise | F | parent (self), found by checking the acceptance criterion Codex flagged | scene (a) back to mid-batch with both cases; process change 12 | - |
+| F101 | T16 docs commit, Codex 1 | README D18 note: "average spacing is fixed" (the ceiling grows) and "at most 3600/floor_s attempts an hour" (plus the first) overstated | D | Codex | expected delay per ceiling; rate bound stated as attempts after the first | - |
+| F102 | T16 docs commit, Codex 1 | README D18 note: `max(floor_s, ...)` "synchronizes the fleet again": only the robots that drew low | D | Codex | softened | - |
+| F103 | T16 docs commit, Codex 1 | acceptance criterion said mid-batch while point 1 said in flight | A | Codex | consistent again after the revert | - |
+| F104 | T16 docs commit, Codex 1 | point 3 said `step_failures` is in the snapshot; point 4 said not shown | A | Codex | labeled once T6 builds it | - |
+| F105 | T16 docs commit, Codex 1 | F82 categorized C; a zero draw is a missing design case | F | Codex | E+F | - |
 
 Totals (31 findings; F22 counts in A and C, F29 in F and G, F26 was a design
 choice with no category): A 5, B 9, C 5, D 8, E 1, F 2, G 2.
@@ -161,6 +186,14 @@ runtime as a model flag; keep command lines with `-m` out of Codex prompts.
    closed one, and nobody re-checked the composition; the parent ran only the
    checklist items that seemed relevant, to keep each presentation short,
    and those it skipped were the ones that failed (F58-F60).
+10. **Known rules, applied from memory, lost to brevity.** By T16 every check
+   that would have caught F82, F84 and F85 already existed (worst draw,
+   literal checklist, lifecycle inventory, absolute words), but they lived as
+   prose the parent recalled case by case. Under pressure to keep a reply
+   short the parent filtered them, applied the worst-draw question to a README
+   paragraph and not to its own proposal ten minutes later, and made an
+   absolute claim in chat, where no grep runs. Knowing a rule is not a
+   mechanism (F81-F85).
 
 Reviewers are also wrong sometimes (F18, F29): a finding is a claim to verify,
 not a verdict.
@@ -211,6 +244,19 @@ not a verdict.
    that tell a decision (a reader learns the why from them). The rest of the
    checklist stays as written reasoning in the decisions doc. Tests are a
    means, not the goal.
+11. **Mandatory pre-proposal form** (Mariano, 2026-11-27, F81-F85). Every
+   design point the parent presents opens with a filled form, never filtered
+   for length: (a) sweep D0-Dn; (b) the whole device and network checklist,
+   every item PASS / finding / N/A; (c) lifecycle inventory when the point
+   adds or touches state; (d) composition against every closed point;
+   (e) worst draw and absolute words on every sentence of the proposal, chat
+   included. Then the option, already defended. Codex comes after.
+12. **Reviewer findings are verified part by part** (2026-11-27, F100). Form
+   item (f): a reviewer finding the parent presents as correct is split into
+   its claims and each one is checked; a negative claim ("there is no X",
+   "it cannot Y") is checked against the whole surface (the full API, every
+   caller), never against the lines that support it. "Verified" is said only
+   of the parts actually read.
 
 Codex stays (2 passes by default). The goal is to move it from finding to
 confirming. Trial from T12 on (Mariano, 2026-11-27): one Codex pass per
@@ -242,3 +288,7 @@ brackets):
 | T11 GREEN | 1 | - | - | B, D | the parent saw it (F74) and argued it away |
 | T14 RED | 3 | - | - | A, C, D, E | D19 design reviewed in the same pass |
 | T14 GREEN | 2 | - | - | D | both README overclaims; implementation PASS; F78 caught by the writer |
+| T16 design point 3 | 7 | - | - | A, C, D, E, F | before process change 11; three of the seven (F82, F84, F85) were existing rules not applied |
+| T16 design point 4 | 6 | - | - | A, C, D, E, F | first point with the form: no blocker (point 3 had one); the form caught the epoch, missed the second clock (F93); F90 is point 1, decided before the form |
+| T16 whole set | 6 | - | - | B, D, E, F | no blocker; the parent's pass found the near-0 draw and next-free-slot itself, Codex sharpened both; F95 is a pre-T16 README line |
+| T16 docs commit | 5 | - | - | A, D, F | FIX-FIRST; checking one of them exposed F100, a parent error from point 4 |
