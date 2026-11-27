@@ -1,10 +1,7 @@
-"""T13 RED: the forwarder happy path and the decisions behind it (D1, D9, D13c, D17).
+"""T13: the forwarder happy path and the decisions behind it (D1, D9, D13c, D17).
 
-Every test is xfail(strict) against stubs that raise NotImplementedError; the
-markers are removed in the GREEN commit. The link comes up through
-`FakeBroker.connect()` in the test body, so a test fails at the forwarder
-operation it targets. The D17(f) lifecycle table is reasoning in the decisions
-doc, not one test per cell.
+The link comes up through `FakeBroker.connect()` in the test body. The D17(f)
+lifecycle table is reasoning in the decisions doc, not one test per cell.
 """
 
 import sqlite3
@@ -18,8 +15,6 @@ from edge_store_forward.domain.forwarder import Forwarder
 from edge_store_forward.domain.message import MessageClass, MessageId
 from edge_store_forward.domain.scheduler import StrictPriorityScheduler
 from edge_store_forward.ports.transport import PubAck
-
-pytestmark = pytest.mark.xfail(strict=True, raises=NotImplementedError, reason="T13 RED")
 
 ALERT, REPORT, LOG = MessageClass.ALERT, MessageClass.REPORT, MessageClass.LOG
 DEVICE = "dev-1"
@@ -212,6 +207,7 @@ def test_an_ack_failure_parks_the_seqs_blocks_new_publishes_then_retries_without
     rig.fwd.step(0)
     assert rig.fwd.delete_pending == frozenset(rows[:2])
     assert rig.rows() == rows and rig.delivered() == rows[:3]
+    assert rig.fwd.ack_failures == 2  # the D4 signal: a parked ack is never silent
     rig.ack_error = None
     rig.fwd.step(0)
     assert rig.rows() == rows[2:] and rig.fwd.delete_pending == frozenset()
@@ -271,3 +267,20 @@ def test_a_puback_polled_before_a_cut_still_deletes_its_row(make_rig):
     rig.fwd.step(0)
     assert rig.rows() == rows[2:]
     assert rig.delivered() == rows  # the acked two are not resent; the third is new
+
+
+def test_a_puback_after_a_link_down_in_the_same_poll_is_ignored(make_rig):
+    """D17c, the other half: with [LinkDown, PubAck] the seq is no longer in flight,
+    so the ack is dropped, the row stays and is resent (uncertain, not failed).
+    A correct broker never sends this order (D16d); the forwarder does not rely on it."""
+    rig = make_rig(window=1, broker=InjectingBroker())
+    seq = rig.put(REPORT, 1)[0]
+    rig.broker.hold_pubacks()
+    rig.step_up()
+    rig.broker.cut()
+    rig.broker.inject(PubAck(MessageId(DEVICE, rig.raw.queue_epoch, seq), 1))
+    rig.fwd.step(0)
+    assert rig.queue.ack_calls == [] and rig.rows() == [seq]
+    rig.broker.resume_pubacks()
+    rig.step_up()
+    assert rig.delivered() == [seq, seq]

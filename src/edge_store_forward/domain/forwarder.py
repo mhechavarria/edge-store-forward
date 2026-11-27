@@ -28,13 +28,19 @@ T13 (T14 may use it). `window >= 1` is a precondition validated by `Config`
 
 from __future__ import annotations
 
-from typing import FrozenSet, Protocol, Set
+from typing import FrozenSet, List, Protocol, Set
 
+from edge_store_forward.domain.message import MessageId
 from edge_store_forward.domain.scheduler import Scheduler
 from edge_store_forward.ports.queue import MessageQueue
-from edge_store_forward.ports.transport import Transport
-
-_NOT_IMPLEMENTED = "T13 not implemented"
+from edge_store_forward.ports.transport import (
+    Event,
+    LinkDown,
+    LinkUnavailable,
+    LinkUp,
+    PubAck,
+    Transport,
+)
 
 
 class StopSignal(Protocol):
@@ -63,6 +69,7 @@ class Forwarder:
         self._link_up = False
         self._generation = 0
         self._foreign_pubacks = 0
+        self._ack_failures = 0
 
     @property
     def in_flight(self) -> FrozenSet[int]:
@@ -86,14 +93,76 @@ class Forwarder:
         """PubAcks with a foreign device_id or queue_epoch (D17b)."""
         return self._foreign_pubacks
 
+    @property
+    def ack_failures(self) -> int:
+        """Steps whose `queue.ack` raised (D4 signal; the seqs stay parked, D17e)."""
+        return self._ack_failures
+
     def start(self) -> None:
         """Call `transport.connect()` once (D17c). T14 owns reconnects."""
-        raise NotImplementedError(_NOT_IMPLEMENTED)
+        self._transport.connect()
 
     def step(self, timeout: float) -> None:
-        raise NotImplementedError(_NOT_IMPLEMENTED)
+        events = self._transport.poll(timeout)
+        acked = self._apply(events)
+        self._ack(acked)
+        if self._link_up and not self._delete_pending:
+            self._fill()
 
     def run(self, stop: StopSignal, tick: float = 0.5) -> None:
         """`start()`, then `step(tick)` until `stop.is_set()` (checked before
         each step)."""
-        raise NotImplementedError(_NOT_IMPLEMENTED)
+        self.start()
+        while not stop.is_set():
+            self.step(tick)
+
+    def _apply(self, events: List[Event]) -> Set[int]:
+        """Apply events in stream order; return the seqs the broker accepted.
+
+        A PubAck counts only for a seq in flight at that moment, so
+        `[PubAck, LinkDown]` keeps the ack and `[LinkDown, PubAck]` drops it.
+        """
+        acked: Set[int] = set()
+        for event in events:
+            if isinstance(event, PubAck):
+                mid = event.message_id
+                if (mid.device_id, mid.queue_epoch) != (self._device_id, self._queue.queue_epoch):
+                    self._foreign_pubacks += 1
+                elif mid.seq in self._in_flight:
+                    acked.add(mid.seq)
+            elif isinstance(event, LinkDown):
+                self._in_flight.clear()
+                self._link_up = False
+            elif isinstance(event, LinkUp):
+                self._link_up = True
+                self._generation = event.generation
+        return acked
+
+    def _ack(self, acked: Set[int]) -> None:
+        """ONE `queue.ack` for the retry set plus the new acks (D17e)."""
+        attempt = self._delete_pending | acked
+        if not attempt:
+            return
+        try:
+            self._queue.ack(sorted(attempt))
+        except Exception:
+            self._ack_failures += 1
+            self._delete_pending = attempt  # delivered, delete failed: keep, retry next step
+        else:
+            self._delete_pending = set()
+        self._in_flight -= attempt
+
+    def _fill(self) -> None:
+        free = self._window - len(self._in_flight)
+        if free < 1:
+            return
+        batch = self._scheduler.next_batch(free, self._in_flight | self._delete_pending)
+        epoch = self._queue.queue_epoch
+        for message in batch:
+            try:
+                self._transport.publish(
+                    MessageId(self._device_id, epoch, message.seq), message.payload
+                )
+            except LinkUnavailable:
+                return  # the LinkDown event owns the link state; this one is not in flight
+            self._in_flight.add(message.seq)

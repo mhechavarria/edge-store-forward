@@ -16,8 +16,6 @@ from typing import Collection, Iterable, List, Optional, Protocol
 from edge_store_forward.domain.message import MessageClass, StoredMessage
 from edge_store_forward.ports.queue import MessageQueue
 
-_NOT_IMPLEMENTED = "T13 not implemented"
-
 
 def select(
     queue: MessageQueue,
@@ -33,7 +31,11 @@ def select(
     exist. `exclude` is consumed once (a generator is fine) and never mutated.
     `limit` < 1 is a ValueError, as in `select_batch`. Read-only.
     """
-    raise NotImplementedError(_NOT_IMPLEMENTED)
+    if limit < 1:
+        raise ValueError(f"limit must be >= 1, got {limit}")
+    excluded = frozenset(exclude)
+    candidates = queue.select_batch(limit + len(excluded), classes)
+    return [m for m in candidates if m.seq not in excluded][:limit]
 
 
 class Scheduler(Protocol):
@@ -51,4 +53,4 @@ class StrictPriorityScheduler:
         self._queue = queue
 
     def next_batch(self, limit: int, exclude: Collection[int]) -> List[StoredMessage]:
-        raise NotImplementedError(_NOT_IMPLEMENTED)
+        return select(self._queue, limit, None, exclude)

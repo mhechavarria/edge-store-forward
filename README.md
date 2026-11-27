@@ -25,7 +25,7 @@ that implements it lands. Index:
 |---|---|
 | D0 | The fake broker is the primary test target; the real IoT Core adapter is optional. |
 | D1 | Delivery boundary is the MQTT QoS 1 PUBACK: a message is deleted when the broker accepts it. |
-| D2 | Two controls: a token bucket for rate, and a persistent billing-period budget for volume, with a reserve for alerts. |
+| D2 | Two controls: a token bucket for rate, and a persistent billing-period budget for volume, with a reserve for alerts. The budget is a lower bound of SIM use, a soft control set with margin. |
 | D3 | No-loss is a per-class contract, and "accepted" (enqueue returned) is the commitment: an accepted alert or report is never deleted before delivery (the PUBACK, D1); admission can be rejected; logs are best-effort and every drop is counted. |
 | D4 | A full disk is a rejection, never a crash loop; old logs are purged to admit an alert. Not built yet: today only the part the queue controls is in place (see the D4 note below). |
 | D5 | Free disk space travels in the periodic report, with a threshold alert on the device. |
@@ -40,6 +40,7 @@ that implements it lands. Index:
 | D14 | An accepted alert is never deleted before delivery (the PUBACK, D1); admission of a new alert can be rejected. |
 | D15 | A batch is admitted all or nothing, and a batch holds a single class. |
 | D16 | The transport is a port: non-blocking `publish`, `connect`, and one ordered event stream of PUBACKs and link changes, each stamped with a connection generation. |
+| D17 | The forwarder drains through a scheduler seam, excludes in-flight rows with an over-fetch, deletes on PUBACK in one ack per step, and parks a failed ack instead of resending. |
 
 ### D1: the delivery boundary is the PUBACK
 
@@ -49,9 +50,9 @@ broker accepted a message but before the PUBACK arrives, the message is sent
 again. Duplicates are possible, so a resend must carry the same id. The dedupe id is
 `MessageId(device_id, queue_epoch, seq)` (`domain/message.py`); see D13 for why
 `queue_epoch` is part of it. The queue provides `seq` and `queue_epoch` today.
-The forwarder, a later task, will build the `MessageId` at publish time; no
-forwarder code exists yet. The transport port that carries it is described under
-D16.
+The forwarder builds the `MessageId` at publish time
+(`test_every_publish_carries_device_epoch_and_seq`, D17). The transport port
+that carries it is described under D16.
 
 PUBACK means the broker accepted the message, not that the cloud processed it.
 Durability after that point is the cloud's job (rule error actions and an
@@ -61,7 +62,7 @@ Rejected: an end-to-end acknowledgement from the consumer. It adds a protocol,
 more state on the device, and spends SIM data on every message.
 
 Code: `SqliteQueue.ack` deletes only the seqs it is given, so the forwarder
-(later task) decides when. `seq` is `AUTOINCREMENT` and never reused. Tests:
+(`Forwarder._ack`, D17) decides when. `seq` is `AUTOINCREMENT` and never reused. Tests:
 `test_ack_removes_exactly_the_given_seqs`,
 `test_ack_of_unknown_and_already_deleted_seqs_is_a_no_op` (a replayed PUBACK is
 harmless), `test_seq_is_never_reused_after_the_highest_row_is_deleted`.
@@ -80,6 +81,22 @@ and the counter itself. The hook is the extension point they will use.
 
 Rejected: updating the counter in a separate transaction. A crash between the
 two would double count or lose bytes.
+
+What the budget measures (amended by D17(h')). The counter charges bytes at the
+ack, so it counts bytes DELIVERED AND DELETED once. That is a lower bound of the
+SIM data actually used, and two things are not counted. A resend after a cut
+spends SIM again while the row is charged once
+(`test_a_link_cut_clears_in_flight_keeps_the_rows_and_resends_the_same_ids`
+shows the same id published twice). A log evicted by the producer while in
+flight is delivered but its row is gone, so the ack deletes nothing and charges
+nothing (`test_the_puback_of_a_log_evicted_by_the_producer_acks_nothing_and_does_not_crash`).
+The budget is therefore a soft control: the limit will be configured with
+margin. The upgrade path is to count at publish time with batched accounting.
+
+Rejected: counting at publish time now (faithful, but one write and fsync per
+publish, against D6, the reason D2 counts at the ack). Rejected: having the ack
+take the forwarder's known sizes and charge vanished rows in the same
+transaction (it fixes eviction, not resends, and reopens the closed queue).
 
 Tests: `test_hook_runs_inside_the_transaction_after_the_delete`,
 `test_hook_writes_commit_together_with_the_delete`,
@@ -128,8 +145,9 @@ built and raises `ConfigError` otherwise. What is enforced:
 At runtime, the payload ceiling is enforced at enqueue: `SqliteQueue` raises
 `PayloadTooLargeError` for a payload above `max_message_bytes` and rejects the
 whole batch, writing nothing (`test_a_payload_over_the_ceiling_is_rejected_and_nothing_is_written`,
-`test_one_oversize_item_rejects_the_whole_batch`). Nothing limits the publish
-rate or caps the in-flight window yet (rate limiter and forwarder tasks). Whether the broker
+`test_one_oversize_item_rejects_the_whole_batch`). The forwarder caps the in-flight window
+(`test_window_is_never_exceeded_and_refills_exactly_as_pubacks_arrive`); nothing
+limits the publish rate yet (the T10 rate limiter). Whether the broker
 still sends a PUBACK for a publish it discards for rate is undocumented, so
 staying under the quota is the defense.
 
@@ -279,8 +297,9 @@ the cloud starts a new series instead of reading a negative delta.
 The epoch is also part of the dedupe id, because of a hazard. A recreated
 database restarts `AUTOINCREMENT` at 1, so deduping on `(device_id, seq)` would
 make the cloud discard new messages as duplicates of old ones: silent loss. The
-dedupe id is therefore `(device_id, queue_epoch, seq)`. The forwarder (later
-task) will stamp the epoch on every message it publishes, not only in the report.
+dedupe id is therefore `(device_id, queue_epoch, seq)`. The forwarder
+stamps the epoch on every message it publishes, not only in the report
+(`test_every_publish_carries_device_epoch_and_seq`).
 
 Rejected: an in-memory counter (a reboot before the report would make the loss
 silent); a counter reset on each report (a lost report would lose its number);
@@ -328,7 +347,7 @@ handling of drift together with a full disk is deferred to the same later task.
 
 ### D16: the transport port and the fake broker
 
-The forwarder (T13, not built yet) will talk to the link through `Transport` (`ports/transport.py`):
+The forwarder (`domain/forwarder.py`, D17) talks to the link through `Transport` (`ports/transport.py`):
 
 - `publish(message_id, payload)` returns at once. While the link is down it
   raises `LinkUnavailable` and nothing enters flight
@@ -338,7 +357,7 @@ The forwarder (T13, not built yet) will talk to the link through `Transport` (`p
   `LinkDown(n)` with the generation unchanged
   (`test_connect_when_network_is_unavailable_emits_link_down_with_same_generation`,
   `test_failed_reconnect_keeps_the_generation_of_the_last_connection`). The
-  forwarder will call it, so the backoff (T11) is ours and testable with an
+  forwarder calls it once, in `Forwarder.start`; reconnect with backoff is T14, so the backoff (T11) is ours and testable with an
   injected clock and RNG (D8).
 - `poll(timeout)` returns PUBACKs and link changes in one list, in the order
   they happened (`test_events_come_out_in_the_order_they_happened`).
@@ -356,9 +375,9 @@ neither. The fake can script both cases, the message lost on the wire
 with its PUBACK never delivered
 (`test_held_puback_then_cut_gives_link_down_and_no_puback`). A PUBACK the
 forwarder has already polled is not emitted again
-(`test_ack_already_polled_is_not_re_emitted_after_a_cut`). When the
-forwarder deletes the row is future work (T13/T14): `SqliteQueue.ack` deletes
-only the seqs it is given. A resend of the same id is
+(`test_ack_already_polled_is_not_re_emitted_after_a_cut`). The
+forwarder deletes a row only on its PUBACK and keeps every row on a cut
+(`test_a_link_cut_clears_in_flight_keeps_the_rows_and_resends_the_same_ids`). A resend of the same id is
 recorded as a duplicate by the fake while the consumer view counts it once
 (`test_resend_after_cut_records_a_duplicate_and_consumer_counts_it_once`).
 
@@ -371,8 +390,8 @@ deduplicate deliveries, so a test can assert that duplicates happened and that
 no id is missing (`FakeBroker.deliveries`, `FakeBroker.consumer_ids`). It keeps
 every delivery in memory, so it is meant for tests and short simulator runs.
 
-Not built yet: the forwarder, the real MQTT adapter, and the rate and in-flight
-limits (D9), which the fake does not enforce. Two behaviors are from memory and
+Not built yet: the real MQTT adapter and the rate limiter (T10); the fake does
+not enforce the D9 limits, the forwarder owns the window (D17). Two behaviors are from memory and
 unverified: that IoT Core does not deduplicate QoS 1 deliveries, and what a
 clean MQTT session does on reconnect.
 
@@ -381,3 +400,75 @@ message in flight and defeats the in-flight window (D9). Rejected: accepting a p
 while the link is down and letting the library buffer it, because that relies on
 the MQTT session. Rejected: adapter auto-reconnect, because the
 backoff would not be ours or testable.
+
+### D17: the forwarder
+
+`Forwarder` (`domain/forwarder.py`) runs on the one thread that owns the queue
+connection and drains the transport's event stream (D16). `step(timeout)` is
+one loop iteration and what the tests drive; `run(stop)` is a thin loop for the
+simulator (T16).
+
+- **Scheduler seam.** The forwarder asks a `Scheduler` for the next messages;
+  `StrictPriorityScheduler` returns alert, then report, then log, by seq within
+  a class (`test_drain_is_alert_then_report_then_log_and_seq_order_within_a_class`).
+  T7 will replace it with the every-N rule without touching the forwarder.
+  Until then logs starve under a sustained report stream, and
+  `test_strict_priority_starves_logs_under_a_sustained_report_stream` pins it;
+  T7 will flip that test.
+- **In-flight exclusion with an over-fetch.** The forwarder keeps the in-flight
+  seqs in memory (at most the window, D9). `select` (`domain/scheduler.py`)
+  asks the queue for `limit + len(exclude)` rows and drops the excluded ones:
+  at most `len(exclude)` rows of any prefix are excluded, so `limit` new
+  candidates come back when they exist
+  (`test_select_skips_excluded_seqs_and_still_returns_limit_new_candidates`).
+  T7's every-N log uses `select(1, {LOG}, exclude)`
+  (`test_select_finds_the_next_log_when_the_oldest_log_is_in_flight`).
+- **The step.** Poll once; apply the events in stream order; make ONE
+  `queue.ack` for the retry set plus the new PUBACKs; then, if the link is up,
+  fill the free window slots and publish each message as
+  `MessageId(device_id, queue_epoch, seq)`. A PUBACK counts only for a seq in
+  flight at that moment, so `[PubAck, LinkDown, LinkUp]` keeps the ack
+  (`test_a_puback_polled_before_a_cut_still_deletes_its_row`). One ack call per
+  step (`test_a_row_is_deleted_only_by_its_puback_and_all_acks_of_a_step_share_one_call`)
+  keeps the delete and, later, the D2 accounting in one transaction (D6).
+- **Cut.** `LinkDown` clears the in-flight set; every row
+  stays and the same ids are sent again after the link returns
+  (`test_a_link_cut_clears_in_flight_keeps_the_rows_and_resends_the_same_ids`).
+  The forwarder relies on the transport to drop stale generations (D16), so it
+  does not read the generation. T14 will add reconnect with backoff; T13 calls
+  `connect()` once.
+- **Event order.** Events apply in stream order: `[PubAck, LinkDown]` keeps the
+  ack (`test_a_puback_polled_before_a_cut_still_deletes_its_row`), while
+  `[LinkDown, PubAck]` drops it because the seq is no longer in flight, so the
+  row is resent (`test_a_puback_after_a_link_down_in_the_same_poll_is_ignored`).
+- **`LinkUnavailable`** stops the fill, and that message is not in flight
+  (`test_link_unavailable_stops_the_fill_and_that_message_is_not_in_flight`).
+- **Ack failure.** If `queue.ack` raises (a full disk, D4), the seqs move to a
+  `delete_pending` set, leave the in-flight set, and the ack is retried on every
+  step. While the set is not empty the forwarder publishes nothing new, so a
+  persistent failure stops adding to it. After a successful retry
+  the same step fills the window. The acked messages are not sent again, and
+  every failed step increments `ack_failures`, so a parked ack is visible
+  (`test_an_ack_failure_parks_the_seqs_blocks_new_publishes_then_retries_without_resend`).
+  A reboot loses the set and those rows are resent, a duplicate the cloud
+  dedupes (D1).
+- **Foreign PUBACKs.** A PUBACK whose device_id or queue_epoch differs from the
+  forwarder's own is counted in `foreign_pubacks` and never acked
+  (`test_a_foreign_puback_is_counted_and_never_acked`).
+- **Evicted in-flight log (D17h).** The producer's connection can evict a log
+  that is in flight (D15). Its PUBACK deletes nothing and is not an error
+  (`test_the_puback_of_a_log_evicted_by_the_producer_acks_nothing_and_does_not_crash`).
+  The log reached the cloud but is counted in `logs_dropped`, so that counter
+  is an upper bound; the budget side is the D2 note above.
+
+Not built yet: the every-N rule (T7), the budget (T9), the publish-rate limiter
+(T10) and reconnect (T14). The real IoT Core adapter (T18) must not run before
+the T10 limiter: IoT Core discards publishes above 100 per second, and whether
+it still sends a PUBACK for a discarded publish is undocumented (D9).
+
+Rejected: calling `select_batch` straight from the forwarder (shortest, but T7
+would reopen the forwarder). Rejected: an in-flight flag in SQLite (one extra
+write and fsync per publish against D6, and useless after a reboot). Rejected:
+returning acked rows to pending after an ack failure (simpler, but it spends SIM
+data on delivered messages). Rejected: the forwarder charging the budget for
+vanished rows (it breaks the atomic accounting of D2).

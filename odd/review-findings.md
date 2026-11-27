@@ -84,16 +84,18 @@ Categories:
 | F55 | T12 GREEN, Codex 1 | README said the forwarder "talks" / "calls" `connect()`; no forwarder exists | D | Codex | future tense | 5b84e49 |
 | F56 | T12 GREEN, parent | the parent SAW the hold flags survive reboot while reading the diff, judged it fine, and did not raise it or ask for a test | F | parent (self) | process change 8 | 5b84e49 |
 | F57 | T12 GREEN, parent | README cited line numbers of the private, moving decisions doc; no other section does | D | parent | references removed | 5b84e49 |
-| F58 | T13 design, parent | D17(c) added a delete-pending set after (b) was closed; (b)'s over-fetch did not count it. Seen by the parent while writing the Codex prompt, after presenting | A | parent | D17(d) union exclusion | pending T13 RED |
-| F59 | T13 design, Codex | T7's `select_batch(1, {LOG})` under exclusion returns no log when the oldest is in flight: breaks D7 | A | Codex | D17(d) `select(1, {LOG}, exclude)` | pending T13 RED |
-| F60 | T13 design, Codex | no lifecycle table for the forwarder's own state; the parent had not applied the inventory it wrote an hour earlier | C+F | Codex | D17(f) table | pending T13 RED |
-| F61 | T13 design, Codex | ack-failure merge and removal order unspecified | E | Codex | D17(e) | pending T13 RED |
-| F62 | T13 design, Codex | poll must be bounded by the next deadline for T14 backoff and T16 shutdown | E | Codex | D17(g) | pending T13 RED |
-| F63 | T13 RED, Codex 1 | D17(h) "undercount bounded by the window" is false over time: repeated evictions grow it without limit, against D2 | A | Codex | D17(h') amends D2: lower bound, soft control | pending T13 RED |
-| F64 | T13 RED, parent | resends after cuts are never counted by D2 either (counted once at delete) | A | parent | D17(h') | pending T13 RED |
-| F65 | T13 RED, Codex 1 | 5 tests pass with a do-nothing GREEN (`[]` / `None`) | B | Codex | removed in the slimming | pending T13 RED |
-| F66 | T13 RED, Codex 1 | duplicated adjacent docstring in test_forwarder.py | D | Codex | removed | pending T13 RED |
-| F67 | T13 RED, Mariano | test suite inflated to 78 tests / ~1300 lines: the process asked for one test per checklist cell; "tests are not the goal" | F | Mariano | slimmed to the central use cases plus decision-telling edge cases; process change 10 | pending T13 RED |
+| F58 | T13 design, parent | D17(c) added a delete-pending set after (b) was closed; (b)'s over-fetch did not count it. Seen by the parent while writing the Codex prompt, after presenting | A | parent | D17(d) union exclusion | 7d2a69b |
+| F59 | T13 design, Codex | T7's `select_batch(1, {LOG})` under exclusion returns no log when the oldest is in flight: breaks D7 | A | Codex | D17(d) `select(1, {LOG}, exclude)` | 7d2a69b |
+| F60 | T13 design, Codex | no lifecycle table for the forwarder's own state; the parent had not applied the inventory it wrote an hour earlier | C+F | Codex | D17(f) table | 7d2a69b |
+| F61 | T13 design, Codex | ack-failure merge and removal order unspecified | E | Codex | D17(e) | 7d2a69b |
+| F62 | T13 design, Codex | poll must be bounded by the next deadline for T14 backoff and T16 shutdown | E | Codex | D17(g) | 7d2a69b |
+| F63 | T13 RED, Codex 1 | D17(h) "undercount bounded by the window" is false over time: repeated evictions grow it without limit, against D2 | A | Codex | D17(h') amends D2: lower bound, soft control | 7d2a69b |
+| F64 | T13 RED, parent | resends after cuts are never counted by D2 either (counted once at delete) | A | parent | D17(h') | 7d2a69b |
+| F65 | T13 RED, Codex 1 | 5 tests pass with a do-nothing GREEN (`[]` / `None`) | B | Codex | removed in the slimming | 7d2a69b |
+| F66 | T13 RED, Codex 1 | duplicated adjacent docstring in test_forwarder.py | D | Codex | removed | 7d2a69b |
+| F67 | T13 RED, Mariano | test suite inflated to 78 tests / ~1300 lines: the process asked for one test per checklist cell; "tests are not the goal" | F | Mariano | slimmed to the central use cases plus decision-telling edge cases; process change 10 | 7d2a69b |
+| F68 | T13 GREEN, Codex 1 | `[LinkDown, PubAck]` half of the event-order rule unpinned: "ack every own PubAck" passed all 14 tests | B | Codex | one test; the mutant now dies only on it | pending T13 GREEN |
+| F69 | T13 GREEN, parent | `_ack` swallowed every Exception with no signal (D4 asks for one) | C | parent (process change 8) | `ack_failures` counter, asserted in the existing ack-failure test | pending T13 GREEN |
 
 Totals (31 findings; F22 counts in A and C, F29 in F and G, F26 was a design
 choice with no category): A 5, B 9, C 5, D 8, E 1, F 2, G 2.
@@ -223,3 +225,5 @@ brackets):
 | T12 RED | 15 | - | - | A, B, C, D, E | one-pass trial; writer self-review said PASS on every item |
 | T12 GREEN | 3 | - | - | B, C, D | parent missed 2 more (F56 seen and not raised, F57) |
 | T13 design | 4 | - | - | A, C, E | the parent caught F58 itself, late; F60 is the inventory it had just written |
+| T13 RED | 4 | - | - | A, B, D | before the slimming; F64 and F67 by parent and Mariano |
+| T13 GREEN | 1 | - | - | B | F69 found by the parent before Codex (process change 8 working) |

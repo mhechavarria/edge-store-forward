@@ -1,16 +1,10 @@
-"""T13 RED: the selection helper and the strict-priority scheduler (D17a, D17d).
-
-Every test is xfail(strict) against stubs that raise NotImplementedError; the
-markers are removed in the GREEN commit.
-"""
+"""T13: the selection helper and the strict-priority scheduler (D17a, D17d)."""
 
 import pytest
 
 from edge_store_forward.adapters.sqlite_queue import SqliteQueue
 from edge_store_forward.domain.message import MessageClass
 from edge_store_forward.domain.scheduler import StrictPriorityScheduler, select
-
-pytestmark = pytest.mark.xfail(strict=True, raises=NotImplementedError, reason="T13 RED")
 
 REPORT, LOG = MessageClass.REPORT, MessageClass.LOG
 
