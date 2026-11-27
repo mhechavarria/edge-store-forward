@@ -619,8 +619,9 @@ Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed la
   2026-11-27, F75/F77: the first version said "LinkDown: set" with no
   condition, contradicting (c).] D2: reconnects spend SIM (MQTT CONNECT plus
   the TLS handshake, KB not bytes) that D2 does not count; consistent with the
-  lower bound of D17(h'). The cap bounds the attempt RATE (at most one attempt
-  per cap seconds once at the ceiling), not the total: over a long outage the
+  lower bound of D17(h'). The cap bounds the attempt RATE on average (full jitter
+  can draw 0, so the mean wait at the ceiling is about half the cap; corrected
+  by the T14 GREEN writer, F78), not the total: over a long outage the
   uncounted traffic grows linearly with time (Codex, F76). README line.
 
 ## Acceptance criteria

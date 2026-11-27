@@ -101,9 +101,12 @@ Categories:
 | F72 | T11 RED, parent | the parent wrote T11 inline and skipped its own absolute-word grep (process change 5) before Codex | F | parent | grep runs before every Codex pass, inline work included | 1e2cada |
 | F73 | T11 GREEN, Codex 1 | exponent clamp at 62 freezes the ceiling below the cap for a tiny base (1e-300); README claimed "stays at cap" | B+D | Codex | ceiling kept and doubled, capped (no magic number); base validated; test extended, old implementation now fails it | a80407e |
 | F74 | T11 GREEN, parent | the parent had flagged the 62 as a magic number (process change 8) but kept it with a "sane base" justification instead of removing it | F | parent | same fix | a80407e |
-| F75 | T14 RED, Codex 1 | D19 never said connect() clears the expired deadline: a pending attempt would make poll busy-spin at timeout 0 | E+C | Codex | D19(e) + one test with an unanswered connect | pending T14 RED |
-| F76 | T14 RED, Codex 1 | D19's D2 note said reconnect SIM spend is "bounded by the cap"; the cap bounds the rate, not the total | D | Codex | reworded: grows linearly over a long outage | pending T14 RED |
-| F77 | T14 RED, parent | the parent's own lifecycle table said "LinkDown: set" unconditionally, contradicting its rule (c) two lines up; process change 9 run, composition missed inside one decision | A+F | Codex (parent's miss) | table conditioned | pending T14 RED |
+| F75 | T14 RED, Codex 1 | D19 never said connect() clears the expired deadline: a pending attempt would make poll busy-spin at timeout 0 | E+C | Codex | D19(e) + one test with an unanswered connect | 87916ea |
+| F76 | T14 RED, Codex 1 | D19's D2 note said reconnect SIM spend is "bounded by the cap"; the cap bounds the rate, not the total | D | Codex | reworded: grows linearly over a long outage | 87916ea |
+| F77 | T14 RED, parent | the parent's own lifecycle table said "LinkDown: set" unconditionally, contradicting its rule (c) two lines up; process change 9 run, composition missed inside one decision | A+F | Codex (parent's miss) | table conditioned | 87916ea |
+| F78 | T14 GREEN, writer | the parent's F76 fix claimed "at most one attempt per cap seconds"; full jitter can draw 0, so only the average is bounded | D | writer | reworded in D19 and the README | pending T14 GREEN |
+| F79 | T14 GREEN, Codex 1 | README "paced retry, not a burst": full jitter can draw 0 | D | Codex | reworded | pending T14 GREEN |
+| F80 | T14 GREEN, Codex 1 | README "each reconnect is CONNECT plus TLS, kilobytes": not backed, a failed attempt may send nothing | D | Codex | reworded: cost depends on the adapter, not modeled | pending T14 GREEN |
 
 Totals (31 findings; F22 counts in A and C, F29 in F and G, F26 was a design
 choice with no category): A 5, B 9, C 5, D 8, E 1, F 2, G 2.
@@ -238,3 +241,4 @@ brackets):
 | T11 RED | 2 | - | - | B, D, E | written inline by the parent; F72 = its own skipped grep |
 | T11 GREEN | 1 | - | - | B, D | the parent saw it (F74) and argued it away |
 | T14 RED | 3 | - | - | A, C, D, E | D19 design reviewed in the same pass |
+| T14 GREEN | 2 | - | - | D | both README overclaims; implementation PASS; F78 caught by the writer |

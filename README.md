@@ -42,6 +42,7 @@ that implements it lands. Index:
 | D16 | The transport is a port: non-blocking `publish`, `connect`, and one ordered event stream of PUBACKs and link changes, each stamped with a connection generation. |
 | D17 | The forwarder drains through a scheduler seam, excludes in-flight rows with an over-fetch, deletes on PUBACK in one ack per step, and parks a failed ack instead of resending. |
 | D18 | Reconnect backoff is exponential with full jitter and a cap, and the first connect after start is jittered too. |
+| D19 | The forwarder reconnects by itself on a monotonic-clock deadline fed by the backoff; reconnects spend SIM that D2 does not count. |
 
 ### D1: the delivery boundary is the PUBACK
 
@@ -358,8 +359,8 @@ The forwarder (`domain/forwarder.py`, D17) talks to the link through `Transport`
   `LinkDown(n)` with the generation unchanged
   (`test_connect_when_network_is_unavailable_emits_link_down_with_same_generation`,
   `test_failed_reconnect_keeps_the_generation_of_the_last_connection`). The
-  forwarder calls it once, in `Forwarder.start`; reconnect with backoff is T14, so the backoff (T11) is ours and testable with an
-  injected clock and RNG (D8).
+  forwarder decides when to call it (D19), so the backoff (T11) is ours and
+  testable with an injected clock and RNG (D8).
 - `poll(timeout)` returns PUBACKs and link changes in one list, in the order
   they happened (`test_events_come_out_in_the_order_they_happened`).
 - A PUBACK names the message by `MessageId`, not by an MQTT packet id, and
@@ -436,8 +437,7 @@ simulator (T16).
   stays and the same ids are sent again after the link returns
   (`test_a_link_cut_clears_in_flight_keeps_the_rows_and_resends_the_same_ids`).
   The forwarder relies on the transport to drop stale generations (D16), so it
-  does not read the generation. T14 will add reconnect with backoff; T13 calls
-  `connect()` once.
+  does not read the generation. Reconnecting after a cut is D19.
 - **Event order.** Events apply in stream order: `[PubAck, LinkDown]` keeps the
   ack (`test_a_puback_polled_before_a_cut_still_deletes_its_row`), while
   `[LinkDown, PubAck]` drops it because the seq is no longer in flight, so the
@@ -463,7 +463,7 @@ simulator (T16).
   is an upper bound; the budget side is the D2 note above.
 
 Not built yet: the every-N rule (T7), the budget (T9), the publish-rate limiter
-(T10) and reconnect (T14). The real IoT Core adapter (T18) must not run before
+(T10). The real IoT Core adapter (T18) must not run before
 the T10 limiter: IoT Core discards publishes above 100 per second, and whether
 it still sends a PUBACK for a discarded publish is undocumented (D9).
 
@@ -477,8 +477,8 @@ vanished rows (it breaks the atomic accounting of D2).
 ### D18: reconnect backoff
 
 `Backoff` (`domain/backoff.py`) only answers how long to wait; it has no clock
-and no I/O. The reconnect logic (T14, not built yet) will turn each delay into a
-deadline on the monotonic clock (D8).
+and no I/O. The forwarder turns each delay into a deadline on the monotonic
+clock (D8, D19).
 
 - After each failed attempt the delay is drawn uniformly from 0 to a ceiling
   that doubles from `base_s` up to `cap_s`
@@ -502,3 +502,46 @@ Rejected: folding the backoff into the reconnect task (two decisions in one
 change). Rejected: equal or decorrelated jitter. Full jitter spreads a
 synchronized fleet the most and is the simplest to explain; the others are an
 upgrade path if reconnect latency matters more than spread.
+
+### D19: reconnecting
+
+`Forwarder` (`domain/forwarder.py`) owns when to call `connect()`. Time comes
+from the `MonotonicClock` port (`ports/clock.py`), a fake advanced by hand in
+the tests (D8).
+
+- `start()` does not connect. It schedules the first attempt `first_delay()`
+  away, so a fleet restarted together spreads its first connects
+  (`test_start_does_not_connect_at_once_it_connects_after_the_jittered_first_delay`).
+- After a cut the forwarder reconnects by itself after `next_delay()` and sends
+  the same ids again
+  (`test_after_a_cut_the_forwarder_reconnects_by_itself_and_resends_the_same_ids`).
+- Failed connects wait longer each time, and a `LinkUp` resets the backoff
+  (`test_failed_connects_wait_longer_each_time_and_a_link_up_starts_over_from_the_base`).
+- Only a transition is a failure: a `LinkDown` grows the backoff when the link
+  was up or an attempt was pending, and a duplicate `LinkDown` leaves the
+  deadline and the backoff alone
+  (`test_a_duplicate_link_down_does_not_grow_the_backoff`).
+- If `connect()` raises, that is a failed attempt: the next one is scheduled
+  and `step` does not raise, so a broken adapter retries on the backoff
+  schedule instead of on every step; full jitter can still draw a delay of 0
+  now and then
+  (`test_a_connect_that_raises_is_a_failed_attempt_not_a_crash_or_a_retry_burst`).
+- Calling `connect()` clears the deadline. While the attempt is unanswered
+  there is no deadline, so `poll` waits the caller's full tick instead of
+  spinning at timeout 0, and `connect()` is not called again
+  (`test_while_a_connect_is_unanswered_poll_waits_the_full_tick_and_connect_is_not_repeated`).
+- `poll` waits at most until the next deadline and gets a timeout of 0 at
+  the lowest, since the port rejects a negative one (D16)
+  (`test_poll_waits_at_most_until_the_next_deadline_and_not_below_zero`).
+
+Reconnect attempts can spend SIM data that D2 does not count (protocol and TLS
+handshake traffic); the real cost depends on the adapter and on where an
+attempt fails, and the fake broker does not model it. That is consistent with
+the lower bound of D17(h'). The cap bounds the rate of attempts during an outage: once the ceiling
+reaches `cap_s`, the average wait stays at about half of it
+(`test_a_very_long_outage_stays_at_the_cap_without_overflowing`). It does not
+bound the total, so a long outage keeps spending a little. The simulator (T16) will wire the
+backoff parameters; they are constructor arguments, not `Config`.
+
+Rejected: letting a raising `connect()` propagate (with a broken adapter the
+loop would become a retry burst).

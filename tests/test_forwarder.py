@@ -338,7 +338,6 @@ def test_a_puback_after_a_link_down_in_the_same_poll_is_ignored(make_rig):
 # --- T14: reconnect with backoff (D18, D19). Delays are 1, 2, 4, ... (CeilingRng). ---
 
 TICK = 0.25
-stub = pytest.mark.xfail(strict=True, raises=NotImplementedError, reason="T14 GREEN")
 
 
 def tick(rig, dt=0.0):
@@ -362,7 +361,6 @@ def make_t14_rig(make_rig, **kw):
     return make_rig(broker=ConnectLog(mono), mono=mono, **kw)
 
 
-@stub
 def test_start_does_not_connect_at_once_it_connects_after_the_jittered_first_delay(make_rig):
     """D18b/D19b: jitter spreads the first reconnects of a fleet that reboots together."""
     rig = make_t14_rig(make_rig)
@@ -378,7 +376,6 @@ def test_start_does_not_connect_at_once_it_connects_after_the_jittered_first_del
     assert len(rig.broker.connect_times) == 1  # an up link is not reconnected
 
 
-@stub
 def test_after_a_cut_the_forwarder_reconnects_by_itself_and_resends_the_same_ids(make_rig):
     """The T14 contract: no caller action after the first start(); ids are stable (D13c, D16c)."""
     rig = make_t14_rig(make_rig)
@@ -397,7 +394,6 @@ def test_after_a_cut_the_forwarder_reconnects_by_itself_and_resends_the_same_ids
     assert len(rig.broker.consumer_ids()) == 3
 
 
-@stub
 def test_failed_connects_wait_longer_each_time_and_a_link_up_starts_over_from_the_base(make_rig):
     """D18a: exponential while the network is off; reset on LinkUp, or a good link
     would pay a long wait for its next cut."""
@@ -416,7 +412,6 @@ def test_failed_connects_wait_longer_each_time_and_a_link_up_starts_over_from_th
     assert 1.0 <= wait_for_connect(rig) <= 1.0 + TICK
 
 
-@stub
 def test_a_duplicate_link_down_does_not_grow_the_backoff(make_rig):
     """D19c: only a transition is a failure; a repeated LinkDown must not double the wait."""
     rig = make_t14_rig(make_rig)
@@ -432,7 +427,6 @@ def test_a_duplicate_link_down_does_not_grow_the_backoff(make_rig):
     assert 0.5 <= wait_for_connect(rig) <= 0.5 + TICK
 
 
-@stub
 def test_a_connect_that_raises_is_a_failed_attempt_not_a_crash_or_a_retry_burst(make_rig):
     """D19d: with a broken adapter step() must keep running and back off, not spin."""
     rig = make_t14_rig(make_rig)
@@ -447,7 +441,6 @@ def test_a_connect_that_raises_is_a_failed_attempt_not_a_crash_or_a_retry_burst(
     assert rig.fwd.link_up
 
 
-@stub
 def test_while_a_connect_is_unanswered_poll_waits_the_full_tick_and_connect_is_not_repeated(make_rig):
     """D19e: calling connect() clears the deadline, so an adapter that answers late
     does not turn the loop into a busy spin (timeout 0) or a second connect()."""
@@ -462,7 +455,6 @@ def test_while_a_connect_is_unanswered_poll_waits_the_full_tick_and_connect_is_n
     assert len(rig.broker.connect_times) == 1
 
 
-@stub
 def test_poll_waits_at_most_until_the_next_deadline_and_not_below_zero(make_rig):
     """D17g/D19b: a long tick must not delay a reconnect; a past deadline must not
     hand poll a negative timeout (it raises, D16k)."""
