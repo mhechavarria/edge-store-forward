@@ -94,8 +94,8 @@ Categories:
 | F65 | T13 RED, Codex 1 | 5 tests pass with a do-nothing GREEN (`[]` / `None`) | B | Codex | removed in the slimming | 7d2a69b |
 | F66 | T13 RED, Codex 1 | duplicated adjacent docstring in test_forwarder.py | D | Codex | removed | 7d2a69b |
 | F67 | T13 RED, Mariano | test suite inflated to 78 tests / ~1300 lines: the process asked for one test per checklist cell; "tests are not the goal" | F | Mariano | slimmed to the central use cases plus decision-telling edge cases; process change 10 | 7d2a69b |
-| F68 | T13 GREEN, Codex 1 | `[LinkDown, PubAck]` half of the event-order rule unpinned: "ack every own PubAck" passed all 14 tests | B | Codex | one test; the mutant now dies only on it | pending T13 GREEN |
-| F69 | T13 GREEN, parent | `_ack` swallowed every Exception with no signal (D4 asks for one) | C | parent (process change 8) | `ack_failures` counter, asserted in the existing ack-failure test | pending T13 GREEN |
+| F68 | T13 GREEN, Codex 1 | `[LinkDown, PubAck]` half of the event-order rule unpinned: "ack every own PubAck" passed all 14 tests | B | Codex | one test; the mutant now dies only on it | 0bb9d69 |
+| F69 | T13 GREEN, parent | `_ack` swallowed every Exception with no signal (D4 asks for one) | C | parent (process change 8) | `ack_failures` counter, asserted in the existing ack-failure test | 0bb9d69 |
 
 Totals (31 findings; F22 counts in A and C, F29 in F and G, F26 was a design
 choice with no category): A 5, B 9, C 5, D 8, E 1, F 2, G 2.

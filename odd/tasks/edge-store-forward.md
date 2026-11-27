@@ -173,8 +173,14 @@ touches 2+ non-trivial files).
       reverted. Review trial, ONE Codex pass per commit: RED 15 findings,
       GREEN 3 (+2 parent). Findings F32-F57 in odd/review-findings.md;
       process changes 7-8 and the lifecycle inventory came out of this task.
-- [ ] T13 Forwarder happy path: priority drain, in-flight window 10, delete only
+- [x] T13 Forwarder happy path: priority drain, in-flight window 10, delete only
       on PUBACK. (D1, D9)
+      Done 2026-11-27. Route: delegated writer. Design D17 (a)-(i), (h') with
+      D2 amended to a lower bound. Commits: 7d2a69b (RED), 0bb9d69 (GREEN).
+      Evidence: full suite green; 15 T13 tests (slimmed from 95 by Mariano's
+      call, process change 10); mutants killed: fill while parked, one ack per
+      PubAck, foreign PubAck acked, no over-fetch, LinkDown not clearing,
+      ack every own PubAck. Codex one pass per commit: RED 4, GREEN 1.
       Must test that every published message carries
       message_id = (device_id, queue_epoch, seq) (D13c clarification).
 - [ ] T14 Forwarder retry/reconnect behavior, stable message ids.
@@ -606,15 +612,19 @@ Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed la
   (T1-T20, Codex-reviewed). IoT Core cut-off moved to Sun 2026-11-29 12:00.
 - 2026-11-27: pace decided: forwarder over the fake broker (T12-T14) and the
   simulator (T16) before T6. Review trial: one Codex pass per commit. T12 done.
+- 2026-11-27: T13 done (forwarder, D17; D2 now a lower bound). Tests slimmed to
+  central use cases (process change 10).
 
 ## Next step
 
-T1-T5b and T12 done and pushed (last code 5b84e49). Order agreed 2026-11-27:
-T13 -> T14 -> T16, then T6 and the rest as time allows; demo Mon 2026-11-30
-15:00. Next: T13 forwarder happy path (priority drain, in-flight window 10,
-delete only on PUBACK, MessageId stamped with queue_epoch). Before briefing the
-writer (process change 7), the parent prepares T13's design points already
-defended: T7 scheduler, T8/T9 budget and T10 rate limiter do not exist yet,
-so decide what T13 drains with (strict priority via select_batch only?) and
-how the window, poll loop and LinkDown handling (D16c) fit the forwarder thread.
+T1-T5b, T12 and T13 done and pushed (last code 0bb9d69). Order: T14 -> T16, then
+T6 and the rest as time allows; demo Mon 2026-11-30 15:00. Next: T14 forwarder
+retry/reconnect with stable ids: needs T11 backoff (exponential + full jitter,
+injected clock and RNG) or a minimal version of it; decide first whether T11
+goes inside T14. Before briefing (process changes 7, 9, 10): defended design
+points with a composition check and the literal checklist table; few central
+tests. Known dependencies: `run()` does not catch errors from select/publish/
+poll, T16's loop must (D4 "never a crash loop"); `ack_failures` and
+`foreign_pubacks` go into T16's counters snapshot; the fake broker keeps every
+delivery in memory (bound the simulator run). T18 never before T10.
 Before the demo: T18b walkthrough with Mariano. Discuss the demo UI before T20.
