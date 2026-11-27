@@ -101,6 +101,9 @@ Categories:
 | F72 | T11 RED, parent | the parent wrote T11 inline and skipped its own absolute-word grep (process change 5) before Codex | F | parent | grep runs before every Codex pass, inline work included | 1e2cada |
 | F73 | T11 GREEN, Codex 1 | exponent clamp at 62 freezes the ceiling below the cap for a tiny base (1e-300); README claimed "stays at cap" | B+D | Codex | ceiling kept and doubled, capped (no magic number); base validated; test extended, old implementation now fails it | a80407e |
 | F74 | T11 GREEN, parent | the parent had flagged the 62 as a magic number (process change 8) but kept it with a "sane base" justification instead of removing it | F | parent | same fix | a80407e |
+| F75 | T14 RED, Codex 1 | D19 never said connect() clears the expired deadline: a pending attempt would make poll busy-spin at timeout 0 | E+C | Codex | D19(e) + one test with an unanswered connect | pending T14 RED |
+| F76 | T14 RED, Codex 1 | D19's D2 note said reconnect SIM spend is "bounded by the cap"; the cap bounds the rate, not the total | D | Codex | reworded: grows linearly over a long outage | pending T14 RED |
+| F77 | T14 RED, parent | the parent's own lifecycle table said "LinkDown: set" unconditionally, contradicting its rule (c) two lines up; process change 9 run, composition missed inside one decision | A+F | Codex (parent's miss) | table conditioned | pending T14 RED |
 
 Totals (31 findings; F22 counts in A and C, F29 in F and G, F26 was a design
 choice with no category): A 5, B 9, C 5, D 8, E 1, F 2, G 2.
@@ -234,3 +237,4 @@ brackets):
 | T13 GREEN | 1 | - | - | B | F69 found by the parent before Codex (process change 8 working) |
 | T11 RED | 2 | - | - | B, D, E | written inline by the parent; F72 = its own skipped grep |
 | T11 GREEN | 1 | - | - | B, D | the parent saw it (F74) and argued it away |
+| T14 RED | 3 | - | - | A, C, D, E | D19 design reviewed in the same pass |

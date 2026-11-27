@@ -18,7 +18,7 @@ One `step`, in this order (D17c, e, g, i):
      from the scheduler (exclude = in_flight | delete_pending), publishing each
      as MessageId(device_id, queue.queue_epoch, seq). `LinkUnavailable` stops
      the fill; that message is not in flight.
-T13 calls `transport.connect()` once, in `start()`; reconnect is T14.
+Reconnect with backoff is T14 (D19); until its GREEN, `start()` does not connect.
 
 Relies on the transport's stale-generation filtering (D16d): `LinkDown` clears
 in-flight whatever its generation, and `generation` is recorded but unused in
@@ -30,8 +30,10 @@ from __future__ import annotations
 
 from typing import FrozenSet, List, Protocol, Set
 
+from edge_store_forward.domain.backoff import Backoff
 from edge_store_forward.domain.message import MessageId
 from edge_store_forward.domain.scheduler import Scheduler
+from edge_store_forward.ports.clock import MonotonicClock
 from edge_store_forward.ports.queue import MessageQueue
 from edge_store_forward.ports.transport import (
     Event,
@@ -57,12 +59,18 @@ class Forwarder:
         transport: Transport,
         scheduler: Scheduler,
         window: int,
+        clock: MonotonicClock,
+        backoff: Backoff,
     ) -> None:
         self._device_id = device_id
         self._queue = queue
         self._transport = transport
         self._scheduler = scheduler
         self._window = window
+        self._clock = clock
+        self._backoff = backoff
+        # T14 RED scaffold: reconnect logic runs only after start(); GREEN removes it.
+        self._started = False
         # Every field below dies with the process (D17f).
         self._in_flight: Set[int] = set()
         self._delete_pending: Set[int] = set()
@@ -99,13 +107,18 @@ class Forwarder:
         return self._ack_failures
 
     def start(self) -> None:
-        """Call `transport.connect()` once (D17c). T14 owns reconnects."""
-        self._transport.connect()
+        """T14 RED: only marks the forwarder started. GREEN schedules the first
+        attempt at now + `first_delay()` instead of connecting at once (D19b)."""
+        self._started = True
 
     def step(self, timeout: float) -> None:
+        if self._started:
+            timeout = self._bound_timeout(timeout)
         events = self._transport.poll(timeout)
         acked = self._apply(events)
         self._ack(acked)
+        if self._started:
+            self._reconnect()
         if self._link_up and not self._delete_pending:
             self._fill()
 
@@ -115,6 +128,14 @@ class Forwarder:
         self.start()
         while not stop.is_set():
             self.step(tick)
+
+    def _bound_timeout(self, timeout: float) -> float:
+        """T14 stub: `timeout` capped at the next deadline, never below 0 (D17g, D19b)."""
+        raise NotImplementedError("T14: bound poll by the reconnect deadline")
+
+    def _reconnect(self) -> None:
+        """T14 stub: deadline, pending attempt, failure counting (D19b-d)."""
+        raise NotImplementedError("T14: reconnect with backoff")
 
     def _apply(self, events: List[Event]) -> Set[int]:
         """Apply events in stream order; return the seqs the broker accepted.

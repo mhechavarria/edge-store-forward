@@ -1,7 +1,9 @@
 """T13: the forwarder happy path and the decisions behind it (D1, D9, D13c, D17).
+T14: reconnect with backoff on a hand-advanced monotonic clock (D18, D19).
 
-The link comes up through `FakeBroker.connect()` in the test body. The D17(f)
-lifecycle table is reasoning in the decisions doc, not one test per cell.
+T13 tests bring the link up through `FakeBroker.connect()` in the test body and
+never call `start()`. T14 tests call `start()` and let the forwarder connect.
+The D17(f) lifecycle table is reasoning in the decisions doc, not one test per cell.
 """
 
 import sqlite3
@@ -11,10 +13,11 @@ import pytest
 from edge_store_forward.adapters.fake_broker import FakeBroker
 from edge_store_forward.adapters.sqlite_queue import SqliteQueue
 from edge_store_forward.config import Config
+from edge_store_forward.domain.backoff import Backoff
 from edge_store_forward.domain.forwarder import Forwarder
 from edge_store_forward.domain.message import MessageClass, MessageId
 from edge_store_forward.domain.scheduler import StrictPriorityScheduler
-from edge_store_forward.ports.transport import PubAck
+from edge_store_forward.ports.transport import LinkDown, PubAck
 
 ALERT, REPORT, LOG = MessageClass.ALERT, MessageClass.REPORT, MessageClass.LOG
 DEVICE = "dev-1"
@@ -37,6 +40,23 @@ class FakeClock:
 
     def boottime_ns(self):
         return 1
+
+
+class FakeMonotonic:
+    """Advanced by hand: the only way time passes in a T14 test (D8)."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+
+class CeilingRng:
+    """Always the top of the range, so delays are the exact ceilings 1, 2, 4, ..."""
+
+    def uniform(self, a, b):
+        return b
 
 
 class SpyQueue:
@@ -80,15 +100,44 @@ class InjectingBroker(FakeBroker):
         self._events.append(event)
 
 
+class ConnectLog(InjectingBroker):
+    """Records when `connect()` is called and the `poll` timeouts. With `fail`
+    set, `connect()` raises, like a buggy adapter (D19d). With `silent` set, it
+    queues no event: the attempt stays unanswered (D16j)."""
+
+    def __init__(self, mono):
+        super().__init__()
+        self.mono, self.fail, self.silent = mono, False, False
+        self.connect_times, self.poll_timeouts = [], []
+
+    def connect(self):
+        self.connect_times.append(self.mono.now)
+        if self.fail:
+            raise RuntimeError("adapter bug")
+        if not self.silent:
+            super().connect()
+
+    def poll(self, timeout):
+        self.poll_timeouts.append(timeout)
+        return super().poll(timeout)
+
+
 class Rig:
-    def __init__(self, tmp_path, window=10, config=None, broker=None, device=DEVICE):
+    def __init__(self, tmp_path, window=10, config=None, broker=None, device=DEVICE, mono=None):
         self.path, self.config, self.clock = tmp_path / "q.db", config, FakeClock()
+        self.mono = mono or FakeMonotonic()
         self.ack_error = None
         self.broker = broker or FakeBroker()
         self.raw = SqliteQueue(self.path, self.clock, ack_hook=self._hook, config=config)
         self.queue = SpyQueue(self.raw)
         self.fwd = Forwarder(
-            device, self.queue, self.broker, StrictPriorityScheduler(self.queue), window
+            device,
+            self.queue,
+            self.broker,
+            StrictPriorityScheduler(self.queue),
+            window,
+            self.mono,
+            Backoff(CeilingRng()),
         )
         self.extra = []
 
@@ -284,3 +333,147 @@ def test_a_puback_after_a_link_down_in_the_same_poll_is_ignored(make_rig):
     rig.broker.resume_pubacks()
     rig.step_up()
     assert rig.delivered() == [seq, seq]
+
+
+# --- T14: reconnect with backoff (D18, D19). Delays are 1, 2, 4, ... (CeilingRng). ---
+
+TICK = 0.25
+stub = pytest.mark.xfail(strict=True, raises=NotImplementedError, reason="T14 GREEN")
+
+
+def tick(rig, dt=0.0):
+    rig.mono.now += dt
+    rig.fwd.step(0)
+
+
+def wait_for_connect(rig):
+    """Advance in TICKs until the forwarder calls connect(); return the seconds
+    waited. A second tick(0) then applies the outcome the broker queued."""
+    seen, start = len(rig.broker.connect_times), rig.mono.now
+    while len(rig.broker.connect_times) == seen:
+        assert rig.mono.now - start < 600, "the forwarder never connected"
+        tick(rig, TICK)
+    tick(rig)
+    return rig.mono.now - start
+
+
+def make_t14_rig(make_rig, **kw):
+    mono = FakeMonotonic()
+    return make_rig(broker=ConnectLog(mono), mono=mono, **kw)
+
+
+@stub
+def test_start_does_not_connect_at_once_it_connects_after_the_jittered_first_delay(make_rig):
+    """D18b/D19b: jitter spreads the first reconnects of a fleet that reboots together."""
+    rig = make_t14_rig(make_rig)
+    rig.fwd.start()
+    tick(rig)
+    tick(rig, 0.5)
+    assert rig.broker.connect_times == []
+    tick(rig, 1.0)
+    assert len(rig.broker.connect_times) == 1
+    tick(rig)
+    assert rig.fwd.link_up
+    tick(rig, 60)
+    assert len(rig.broker.connect_times) == 1  # an up link is not reconnected
+
+
+@stub
+def test_after_a_cut_the_forwarder_reconnects_by_itself_and_resends_the_same_ids(make_rig):
+    """The T14 contract: no caller action after the first start(); ids are stable (D13c, D16c)."""
+    rig = make_t14_rig(make_rig)
+    rows = rig.put(REPORT, 3)
+    rig.broker.hold_pubacks()
+    rig.fwd.start()
+    wait_for_connect(rig)
+    tick(rig)
+    assert rig.delivered() == rows
+    rig.broker.cut()
+    tick(rig)
+    assert len(rig.broker.connect_times) == 1  # the retry waits for its delay
+    wait_for_connect(rig)
+    tick(rig)
+    assert rig.delivered() == [*rows, *rows]
+    assert len(rig.broker.consumer_ids()) == 3
+
+
+@stub
+def test_failed_connects_wait_longer_each_time_and_a_link_up_starts_over_from_the_base(make_rig):
+    """D18a: exponential while the network is off; reset on LinkUp, or a good link
+    would pay a long wait for its next cut."""
+    rig = make_t14_rig(make_rig)
+    rig.broker.set_network_available(False)
+    rig.fwd.start()
+    wait_for_connect(rig)  # the first attempt, after first_delay
+    gaps = [wait_for_connect(rig) for _ in range(3)]
+    for gap, delay in zip(gaps, [1.0, 2.0, 4.0]):
+        assert delay <= gap <= delay + TICK
+    rig.broker.set_network_available(True)
+    wait_for_connect(rig)
+    assert rig.fwd.link_up
+    rig.broker.cut()
+    tick(rig)
+    assert 1.0 <= wait_for_connect(rig) <= 1.0 + TICK
+
+
+@stub
+def test_a_duplicate_link_down_does_not_grow_the_backoff(make_rig):
+    """D19c: only a transition is a failure; a repeated LinkDown must not double the wait."""
+    rig = make_t14_rig(make_rig)
+    rig.fwd.start()
+    wait_for_connect(rig)
+    rig.broker.cut()
+    rig.broker.inject(LinkDown(1))
+    tick(rig)
+    tick(rig, 0.5)
+    rig.broker.inject(LinkDown(1))
+    # The first LinkDown set the deadline (cut + 1.0); the duplicate keeps it.
+    # Doubling would give 2.0, resetting it at the duplicate would give 1.0 from here.
+    assert 0.5 <= wait_for_connect(rig) <= 0.5 + TICK
+
+
+@stub
+def test_a_connect_that_raises_is_a_failed_attempt_not_a_crash_or_a_retry_burst(make_rig):
+    """D19d: with a broken adapter step() must keep running and back off, not spin."""
+    rig = make_t14_rig(make_rig)
+    rig.broker.fail = True
+    rig.fwd.start()
+    wait_for_connect(rig)
+    for _ in range(3):
+        tick(rig)
+    assert len(rig.broker.connect_times) == 1
+    rig.broker.fail = False
+    assert 1.0 <= wait_for_connect(rig) <= 1.0 + TICK
+    assert rig.fwd.link_up
+
+
+@stub
+def test_while_a_connect_is_unanswered_poll_waits_the_full_tick_and_connect_is_not_repeated(make_rig):
+    """D19e: calling connect() clears the deadline, so an adapter that answers late
+    does not turn the loop into a busy spin (timeout 0) or a second connect()."""
+    rig = make_t14_rig(make_rig)
+    rig.broker.silent = True
+    rig.fwd.start()
+    wait_for_connect(rig)
+    for _ in range(3):
+        rig.mono.now += 5.0
+        rig.fwd.step(30)
+        assert rig.broker.poll_timeouts[-1] == 30
+    assert len(rig.broker.connect_times) == 1
+
+
+@stub
+def test_poll_waits_at_most_until_the_next_deadline_and_not_below_zero(make_rig):
+    """D17g/D19b: a long tick must not delay a reconnect; a past deadline must not
+    hand poll a negative timeout (it raises, D16k)."""
+    rig = make_t14_rig(make_rig)
+    rig.fwd.start()  # first attempt due in 1.0 s
+    tick(rig, 0.25)
+    rig.fwd.step(30)
+    assert rig.broker.poll_timeouts[-1] == pytest.approx(0.75)
+    tick(rig, 5.0)  # the deadline passed while nobody was stepping
+    assert rig.broker.poll_timeouts[-1] >= 0
+    tick(rig)  # the late connect has happened; the link is up and no deadline is left
+    assert rig.fwd.link_up
+    rig.fwd.step(30)
+    assert rig.broker.poll_timeouts[-1] == 30

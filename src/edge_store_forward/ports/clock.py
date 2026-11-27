@@ -28,3 +28,13 @@ class DeviceClock(Protocol):
     def boottime_ns(self) -> int:
         """Monotonic nanoseconds since boot, including suspend."""
         ...
+
+
+class MonotonicClock(Protocol):
+    """Seconds on a clock that never steps back (D8, D19a).
+
+    Production: `time.monotonic`. Tests: a fake advanced by hand. Used for
+    deadlines (reconnect backoff), never for dates.
+    """
+
+    def monotonic(self) -> float: ...

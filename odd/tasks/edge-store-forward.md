@@ -513,6 +513,7 @@ Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed la
       used by tests. `device_id` is a constructor argument (rejected: adding it
       to the closed, validated Config for one field). T13 calls `connect()`
       once at start; reconnect with backoff after LinkDown is T14.
+      [Amended 2026-11-27 by D19(b): start() schedules a jittered first attempt.]
       Failure path: if `queue.ack` raises (e.g. disk full, T6), the seqs move
       to an "acked by broker, delete pending" set, stay excluded from
       selection, and the ack is retried on the next step; a reboot loses the
@@ -590,6 +591,37 @@ Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed la
   Rejected: folding T11 into T14 (one commit less, two decisions in one diff);
   equal or decorrelated jitter (full jitter spreads a synchronized fleet the
   most and is the simplest to explain; upgrade path in the README).
+
+- D19 Forwarder reconnect (T14), proposed by the parent with the literal
+  checklist, confirmed by Mariano 2026-11-27.
+  (a) New port `MonotonicClock.monotonic() -> float` (production:
+      time.monotonic; tests: a fake advanced by hand). T8 will reuse it (D8).
+  (b) `start()` schedules the first attempt at now + `first_delay()` (D18b)
+      instead of connecting at once. LinkUp: link up, `backoff.reset()`, no
+      deadline. LinkDown: in-flight cleared (D16c), deadline = now +
+      `next_delay()`. Each step: if the link is down, no attempt is pending and
+      the deadline has passed, call `connect()` and mark the attempt pending.
+      `poll` waits at most until the next deadline (D17g).
+  (c) Only a transition counts as a failure: a LinkDown grows the backoff only
+      when the link was up or an attempt was pending; a duplicate LinkDown
+      does not double it.
+  (d) If `connect()` raises (an adapter bug), it is treated as a failed
+      attempt: next_delay() is scheduled and step does not raise. Rejected:
+      propagating it (with a broken adapter the loop becomes a retry burst).
+  (e) Calling `connect()` CLEARS the deadline: while an attempt is pending
+      there is no deadline, so `poll` waits the caller's full tick instead of
+      busy-spinning with timeout 0 until the adapter answers (Codex, F75).
+  Composition: AMENDS D17(c) "connect once at start" by (b). D17(f) gains two
+  fields: attempt_pending (connect(): true; LinkDown: false; LinkUp: false;
+  reboot: lost; ack failure: unchanged) and deadline (connect(): cleared;
+  LinkDown that is a transition: set; duplicate LinkDown: kept as is; LinkUp:
+  none; reboot: lost, start() re-jitters; ack failure: unchanged). [Corrected
+  2026-11-27, F75/F77: the first version said "LinkDown: set" with no
+  condition, contradicting (c).] D2: reconnects spend SIM (MQTT CONNECT plus
+  the TLS handshake, KB not bytes) that D2 does not count; consistent with the
+  lower bound of D17(h'). The cap bounds the attempt RATE (at most one attempt
+  per cap seconds once at the ceiling), not the total: over a long outage the
+  uncounted traffic grows linearly with time (Codex, F76). README line.
 
 ## Acceptance criteria
 
