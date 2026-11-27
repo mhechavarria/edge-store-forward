@@ -165,7 +165,14 @@ touches 2+ non-trivial files).
 - [ ] T10 Publish-rate limiter, default 90/s. NOT cuttable: it is the defense
       against the undocumented PUBACK-after-discard behavior. (D9)
 - [ ] T11 Backoff: exponential + full jitter, injectable RNG and monotonic clock, cap.
-- [ ] T12 Transport port and fake broker: PUBACK, dedupe, link cuts. (D1, D16)
+- [x] T12 Transport port and fake broker: PUBACK, dedupe, link cuts. (D1, D16)
+      Done 2026-11-27. Route: delegated writer (port, fake, 2 test files).
+      Design D16 (a)-(k) decided point by point with Codex first. Commits:
+      28d3075 (D16 + process), 7018c7d (RED, 51 xfail strict), 5b84e49 (GREEN).
+      Evidence: 255 passed; 13 writer mutants + 5 parent mutants killed and
+      reverted. Review trial, ONE Codex pass per commit: RED 15 findings,
+      GREEN 3 (+2 parent). Findings F32-F57 in odd/review-findings.md;
+      process changes 7-8 and the lifecycle inventory came out of this task.
 - [ ] T13 Forwarder happy path: priority drain, in-flight window 10, delete only
       on PUBACK. (D1, D9)
       Must test that every published message carries
@@ -501,16 +508,17 @@ Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed la
   rewritten after the architecture conversation.
 - 2026-11-26: D7 (starvation), D8 (clocks) and D9 (AWS limits), D10 (compression out) decided. TDD ON. Task list rewritten
   (T1-T20, Codex-reviewed). IoT Core cut-off moved to Sun 2026-11-29 12:00.
+- 2026-11-27: pace decided: forwarder over the fake broker (T12-T14) and the
+  simulator (T16) before T6. Review trial: one Codex pass per commit. T12 done.
 
 ## Next step
 
-T1-T5b done and pushed (last code de9874e). The queue is complete for admission
-(caps, eviction, counters, epoch). Next: T6 (SQLITE_FULL on enqueue, emergency
-purge of logs for an alert, open failure on a full disk as a retryable
-condition, the deferred drift + full disk case).
-FIRST decision on resume (raised 2026-11-26 evening): pace. T4-T5b took one day
-with 2-3 Codex passes per commit; T6-T20 + T18b do not fit before the demo on
-Mon 2026-11-30 15:00. Choose what reaches the demo (candidate: forwarder over
-the fake broker T12-T14 and the simulator T16 before T6).
-Before the demo: T18b, theory vs implementation walkthrough with Mariano. Discuss
-the demo UI before T20. IoT Core spike cut-off Sun 2026-11-29 12:00 (spike done).
+T1-T5b and T12 done and pushed (last code 5b84e49). Order agreed 2026-11-27:
+T13 -> T14 -> T16, then T6 and the rest as time allows; demo Mon 2026-11-30
+15:00. Next: T13 forwarder happy path (priority drain, in-flight window 10,
+delete only on PUBACK, MessageId stamped with queue_epoch). Before briefing the
+writer (process change 7), the parent prepares T13's design points already
+defended: T7 scheduler, T8/T9 budget and T10 rate limiter do not exist yet,
+so decide what T13 drains with (strict priority via select_batch only?) and
+how the window, poll loop and LinkDown handling (D16c) fit the forwarder thread.
+Before the demo: T18b walkthrough with Mariano. Discuss the demo UI before T20.

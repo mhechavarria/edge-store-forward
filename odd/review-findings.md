@@ -79,11 +79,11 @@ Categories:
 | F50 | T12 RED, Codex 1 | port docstring invented topic derivation from device_id | D | Codex | marked undecided, T18 | 7018c7d |
 | F51 | T12 RED, Codex 1 | fake docstring: generation kept on reboot vs real adapter reset | D | Codex | D16(k): reset to 0 | 7018c7d |
 | F52 | T12 RED, Codex 1 | volume test claimed to prove non-quadratic behavior | D | Codex | "not a performance claim" | 7018c7d |
-| F53 | T12 GREEN, Codex 1 | `reboot()` kept the hold flags with no way to turn them off: a hold before a reboot holds every later publish (distorts T14) | C | Codex | flags kept on purpose (environment, not device) + `resume_deliveries` / `resume_pubacks`, tests | pending T12 GREEN |
-| F54 | T12 GREEN, Codex 1 | 3 lifecycle mutants survived: reboot resets hold flags / network switch / stale counter | B | Codex | one test per field (lifecycle inventory), each mutant re-run and killed | pending T12 GREEN |
-| F55 | T12 GREEN, Codex 1 | README said the forwarder "talks" / "calls" `connect()`; no forwarder exists | D | Codex | future tense | pending T12 GREEN |
-| F56 | T12 GREEN, parent | the parent SAW the hold flags survive reboot while reading the diff, judged it fine, and did not raise it or ask for a test | F | parent (self) | process change 8 | pending T12 GREEN |
-| F57 | T12 GREEN, parent | README cited line numbers of the private, moving decisions doc; no other section does | D | parent | references removed | pending T12 GREEN |
+| F53 | T12 GREEN, Codex 1 | `reboot()` kept the hold flags with no way to turn them off: a hold before a reboot holds every later publish (distorts T14) | C | Codex | flags kept on purpose (environment, not device) + `resume_deliveries` / `resume_pubacks`, tests | 5b84e49 |
+| F54 | T12 GREEN, Codex 1 | 3 lifecycle mutants survived: reboot resets hold flags / network switch / stale counter | B | Codex | one test per field (lifecycle inventory), each mutant re-run and killed | 5b84e49 |
+| F55 | T12 GREEN, Codex 1 | README said the forwarder "talks" / "calls" `connect()`; no forwarder exists | D | Codex | future tense | 5b84e49 |
+| F56 | T12 GREEN, parent | the parent SAW the hold flags survive reboot while reading the diff, judged it fine, and did not raise it or ask for a test | F | parent (self) | process change 8 | 5b84e49 |
+| F57 | T12 GREEN, parent | README cited line numbers of the private, moving decisions doc; no other section does | D | parent | references removed | 5b84e49 |
 
 Totals (31 findings; F22 counts in A and C, F29 in F and G, F26 was a design
 choice with no category): A 5, B 9, C 5, D 8, E 1, F 2, G 2.
