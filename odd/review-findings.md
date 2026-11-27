@@ -84,6 +84,16 @@ Categories:
 | F55 | T12 GREEN, Codex 1 | README said the forwarder "talks" / "calls" `connect()`; no forwarder exists | D | Codex | future tense | 5b84e49 |
 | F56 | T12 GREEN, parent | the parent SAW the hold flags survive reboot while reading the diff, judged it fine, and did not raise it or ask for a test | F | parent (self) | process change 8 | 5b84e49 |
 | F57 | T12 GREEN, parent | README cited line numbers of the private, moving decisions doc; no other section does | D | parent | references removed | 5b84e49 |
+| F58 | T13 design, parent | D17(c) added a delete-pending set after (b) was closed; (b)'s over-fetch did not count it. Seen by the parent while writing the Codex prompt, after presenting | A | parent | D17(d) union exclusion | pending T13 RED |
+| F59 | T13 design, Codex | T7's `select_batch(1, {LOG})` under exclusion returns no log when the oldest is in flight: breaks D7 | A | Codex | D17(d) `select(1, {LOG}, exclude)` | pending T13 RED |
+| F60 | T13 design, Codex | no lifecycle table for the forwarder's own state; the parent had not applied the inventory it wrote an hour earlier | C+F | Codex | D17(f) table | pending T13 RED |
+| F61 | T13 design, Codex | ack-failure merge and removal order unspecified | E | Codex | D17(e) | pending T13 RED |
+| F62 | T13 design, Codex | poll must be bounded by the next deadline for T14 backoff and T16 shutdown | E | Codex | D17(g) | pending T13 RED |
+| F63 | T13 RED, Codex 1 | D17(h) "undercount bounded by the window" is false over time: repeated evictions grow it without limit, against D2 | A | Codex | D17(h') amends D2: lower bound, soft control | pending T13 RED |
+| F64 | T13 RED, parent | resends after cuts are never counted by D2 either (counted once at delete) | A | parent | D17(h') | pending T13 RED |
+| F65 | T13 RED, Codex 1 | 5 tests pass with a do-nothing GREEN (`[]` / `None`) | B | Codex | removed in the slimming | pending T13 RED |
+| F66 | T13 RED, Codex 1 | duplicated adjacent docstring in test_forwarder.py | D | Codex | removed | pending T13 RED |
+| F67 | T13 RED, Mariano | test suite inflated to 78 tests / ~1300 lines: the process asked for one test per checklist cell; "tests are not the goal" | F | Mariano | slimmed to the central use cases plus decision-telling edge cases; process change 10 | pending T13 RED |
 
 Totals (31 findings; F22 counts in A and C, F29 in F and G, F26 was a design
 choice with no category): A 5, B 9, C 5, D 8, E 1, F 2, G 2.
@@ -133,6 +143,11 @@ runtime as a model flag; keep command lines with `-m` out of Codex prompts.
    the remaining fields; the mutant categories had no lifecycle entry, so no
    mutant targeted what must survive. The parent saw one such field and judged
    it silently (F53, F54, F56).
+9. **Point-by-point design checks each point alone, and the checklist was run
+   from memory, selectively.** A later point added state that invalidated a
+   closed one, and nobody re-checked the composition; the parent ran only the
+   checklist items that seemed relevant, to keep each presentation short,
+   and those it skipped were the ones that failed (F58-F60).
 
 Reviewers are also wrong sometimes (F18, F29): a finding is a claim to verify,
 not a verdict.
@@ -172,6 +187,17 @@ not a verdict.
 8. **Nothing noticed is judged silently** (from 2026-11-27, F56). Whatever the
    parent notices while reading a diff goes on the findings list with a
    position, even when the position is "this is fine"; Mariano sees it.
+9. **Composition and literal checklist** (from 2026-11-27, F58-F60). When a
+   design point adds state or a rule, the parent asks "does this change a
+   closed point?" and says so. The written checklist runs whole and literal,
+   every item PASS / finding / N/A, shown to Mariano as a compact table.
+   Before a design conversation closes: one pass over the whole set (state
+   table + sweep D0-Dn), then Codex.
+10. **The checklist feeds the reasoning, not the test count** (Mariano,
+   2026-11-27, F67). Tests cover the central use cases plus the edge cases
+   that tell a decision (a reader learns the why from them). The rest of the
+   checklist stays as written reasoning in the decisions doc. Tests are a
+   means, not the goal.
 
 Codex stays (2 passes by default). The goal is to move it from finding to
 confirming. Trial from T12 on (Mariano, 2026-11-27): one Codex pass per
@@ -196,3 +222,4 @@ brackets):
 | T12 design | 6 | - | - | A, C | design proposal, before process change 7; parent had the questions unanswered |
 | T12 RED | 15 | - | - | A, B, C, D, E | one-pass trial; writer self-review said PASS on every item |
 | T12 GREEN | 3 | - | - | B, C, D | parent missed 2 more (F56 seen and not raised, F57) |
+| T13 design | 4 | - | - | A, C, E | the parent caught F58 itself, late; F60 is the inventory it had just written |

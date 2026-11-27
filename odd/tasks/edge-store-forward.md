@@ -216,6 +216,10 @@ Reviewed point by point after a Codex critique. Confirmed decisions:
   write. When the common budget is spent, only alerts may use the reserve; when the
   reserve is spent, nothing is sent until the next period. Counted bytes = payload
   + estimated protocol overhead (stated hypothesis; real billing is carrier-specific).
+  [Amended 2026-11-27 by D17(h'): the budget counts bytes DELIVERED AND
+  DELETED; it is a lower bound of real SIM use (resends after cuts and
+  in-flight logs evicted by the producer are not counted), so the limit is
+  set with margin and the README calls it a soft control.]
 - D3 No-loss is a per-class contract, not global. "Accepted" (enqueue returns OK)
   is the commitment. Alerts: never dropped, reserved space. [Amended 2026-11-26 by
   D14: an accepted alert is never deleted; admission can be rejected.] Reports: never dropped
@@ -462,6 +466,98 @@ Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed la
       no-ops with no event and no generation change (connect() is a port call
       and can race a pending LinkUp); reboot resets the generation to 0, like a
       real adapter; no max_events cap on poll (the window of 10 bounds events).
+
+### T13 design conversation (2026-11-27, parent-defended per process change 7)
+
+- D17 Forwarder drain before T7-T10 exist.
+  (a) Scheduler seam: the forwarder asks a `Scheduler` for the next batch; T13
+      ships strict priority over `select_batch`; T7 replaces it with the every-N
+      rule without touching the forwarder. Proposed by the parent, confirmed by
+      Mariano. Until T7 lands, logs can starve under a sustained report stream:
+      the README says so. HARD dependency: the real IoT Core adapter (T18)
+      must not run before the T10 rate limiter (D9: excess over 100/s is
+      discarded, PUBACK-after-discard undocumented). Rejected: T7 before T13
+      (delays the demo path); the forwarder calling `select_batch` directly
+      (shortest now, T7 would reopen the forwarder).
+  (b) In-flight exclusion in memory, inside the scheduler: the forwarder keeps
+      the in-flight seqs in a set (at most the window, D9); the scheduler asks
+      `select_batch(free + len(in_flight))` and drops in-flight seqs, which
+      always leaves `free` new candidates when they exist. LinkDown clears the
+      set (D16c); reboot loses it (correct: all pending is resent). Acks for a
+      seq not in flight are ignored (queue.ack is idempotent and only counts
+      deleted rows, sqlite_queue.py:431). A PubAck whose device_id or
+      queue_epoch differs from the forwarder's own is counted as an anomaly and
+      never acked. Proposed by the parent, confirmed by Mariano. Rejected: an
+      `exclude` parameter on select_batch (changes the closed queue); an
+      in-flight flag in SQLite (one extra write and fsync per publish, D6, and
+      useless after reboot, D16c).
+      [Amended 2026-11-27 by D17(d): exclusion is the union of in-flight and
+      delete-pending, and the over-fetch counts both.]
+  (c) Loop shape. `step(timeout)` is one iteration and what tests drive:
+      poll; process events in stream order (PubAck collects its seq, LinkDown
+      clears in-flight, LinkUp marks the link up); ONE `queue.ack(seqs)` (D6);
+      then, if up, fill the free window slots through the scheduler and
+      publish; LinkUnavailable stops the fill and that message is not in
+      flight (D16g). `run(stop)` is a thin loop for the simulator (T16), not
+      used by tests. `device_id` is a constructor argument (rejected: adding it
+      to the closed, validated Config for one field). T13 calls `connect()`
+      once at start; reconnect with backoff after LinkDown is T14.
+      Failure path: if `queue.ack` raises (e.g. disk full, T6), the seqs move
+      to an "acked by broker, delete pending" set, stay excluded from
+      selection, and the ack is retried on the next step; a reboot loses the
+      set and they are resent (duplicate, safe, D16c). Rejected: returning them
+      to pending and resending (simpler, spends SIM data on delivered messages).
+      Proposed by the parent, confirmed by Mariano.
+      [Amended 2026-11-27 by D17(e): exact ack transitions.]
+  Amendments after the Codex design check (F58-F62), confirmed by Mariano:
+  (d) Selection helper in the scheduler: `select(limit, classes, exclude)`
+      calls `select_batch(limit + len(exclude), classes)` and drops excluded
+      seqs; `exclude = in_flight | delete_pending`. Correct for the same reason
+      as (b): at most len(exclude) of the prefix are excluded. T7 uses it for
+      the every-N log: `select(1, {LOG}, exclude)`, so an in-flight oldest log
+      cannot hide the next one (D7). Found: the parent (union, F58) and Codex
+      (T7 case, F59).
+  (e) Ack transitions per step: attempt = delete_pending | valid new PubAck
+      seqs. Success: remove attempt from in_flight and delete_pending.
+      Failure: delete_pending |= attempt; in_flight -= attempt. (Codex, F61.)
+  (f) Forwarder state lifecycle (one test per cell; Codex F60, the parent had
+      not applied its own lifecycle inventory):
+      | state            | LinkDown | LinkUp  | reboot            | ack failure   |
+      | in_flight        | cleared  | -       | lost              | minus attempt |
+      | delete_pending   | kept     | kept    | lost (resent)     | plus attempt  |
+      | link_up          | false    | true    | false             | -             |
+      | generation seen  | -        | updated | lost              | -             |
+      | anomaly counter  | kept     | kept    | lost (in memory)  | kept          |
+  (g) Bounded poll: callers of `step(timeout)` (T14, T16) pass the minimum of
+      the next deadline and a tick, so backoff expiry and shutdown are not
+      delayed. (Codex, F62.)
+  Found by the parent's final composition pass (process change 9), before
+  Codex, confirmed by Mariano:
+  (h) An in-flight log can be evicted by the producer's own connection (D15
+      log cap). Its PUBACK then acks nothing: the log reached the cloud but is
+      counted in logs_dropped, and its SIM bytes are never charged to the D2
+      budget. Accepted and documented: logs are best-effort, the drop counter
+      is an upper bound, and the budget undercount is bounded by the in-flight
+      logs evicted (at most the window, D9). Rejected: the forwarder charging
+      the budget for vanished rows (breaks D2's atomic accounting); eviction
+      skipping in-flight seqs (needs state shared across connections).
+      [Corrected 2026-11-27 by D17(h'): "bounded by the window" is FALSE over
+      time (Codex, F63): repeated evictions grow the undercount without limit.]
+  (h') Amends D2 (Mariano, 2026-11-27): the D2 budget measures bytes delivered
+      and deleted, a LOWER BOUND of real SIM use. Not counted: resends after
+      cuts (found by the parent, F64: each resend spends SIM, D2 counts once)
+      and in-flight logs evicted by the producer (D17h). The limit is
+      configured with margin; the README calls it a soft control and names
+      the upgrade path. Rejected: (A) count at publish time (faithful, but one
+      write and fsync per publish, against D6, the reason D2 counts at ack;
+      upgrade path with batched accounting); (B) ack takes the forwarder's
+      known sizes and charges vanished rows in the same transaction (fixes
+      eviction, not resends, and reopens the closed queue).
+  (i) While delete_pending is non-empty the forwarder does not fill the
+      window: under a persistent ack failure (disk full, D4/T6) sending more
+      only grows the set and the selection over-fetch. This bounds
+      delete_pending by the window.
+- T13 design conversation CLOSED 2026-11-27: D17 (a)-(i). T13 RED can start.
 
 ## Acceptance criteria
 
