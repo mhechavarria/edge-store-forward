@@ -424,6 +424,37 @@ Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed la
   flight, kills the in-flight window of 10 (D9) on a slow SIM link. (C) an
   on_puback callback that acks the queue: runs on the network thread, collides
   with sqlite3 check_same_thread and with single-writer reasoning.
+  Added 2026-11-27 before T12 (found by the parent running the network
+  checklist, confirmed by Mariano):
+  (g) `publish()` while the link is down raises `LinkUnavailable` at once: the
+      message never entered flight and stays in the queue. A drop between the
+      check and the publish falls under (c). Rejected: accept silently and let
+      the library buffer it (relies on the MQTT session, against (f)).
+  (h) The fake broker does NOT dedupe: it records every delivery, duplicates
+      included, and exposes the idempotent-consumer view of D1 (distinct
+      D13(c) ids), so tests can assert both "duplicates happened" and "nothing
+      lost". IoT Core not deduping QoS 1 is from memory, NOT verified.
+  (i) The fake broker is fully scripted: the test decides when PUBACKs are
+      delivered (it can hold them), when the link cuts and at which step.
+      `poll(timeout)` on the fake never sleeps; no threads, no real clock (D8).
+  Added 2026-11-27 after the T12 RED Codex pass (confirmed by Mariano):
+  (j) `connect()` is on the port, non-blocking, called by the forwarder
+      (proposed by Codex). Success emits `LinkUp(n+1)`; failure emits
+      `LinkDown(n)` with the generation unchanged, and the forwarder treats any
+      LinkDown as "back off and retry" (parent). The adapter must always end an
+      attempt in one of the two events; the connect timeout is the adapter's.
+      Why (parent): the exponential backoff with jitter (T11) is in scope and
+      must be ours, testable with injected clock and RNG (D8); with adapter
+      auto-reconnect the library's internal backoff decides instead.
+      Rejected: adapter auto-reconnect (simpler, but the backoff is not ours and
+      not testable); a separate ConnectFailed event (one more type, same
+      forwarder reaction). Fake: a test-controlled network-available switch.
+  (k) Fake semantics (writer questions, Codex recommendations, Mariano):
+      no D9 quotas in the fake (forwarder owns them, T10/T13); negative poll
+      timeout raises ValueError; connect() while up and cut() while down are
+      no-ops with no event and no generation change (connect() is a port call
+      and can race a pending LinkUp); reboot resets the generation to 0, like a
+      real adapter; no max_events cap on poll (the window of 10 bounds events).
 
 ## Acceptance criteria
 

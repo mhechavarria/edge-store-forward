@@ -64,6 +64,21 @@ Categories:
 | F35 | T12 design, Codex 1 | a late PUBACK from a previous connection could ack the wrong row through packet-id reuse | C | Codex | connection generation on every event; stale events dropped | pending D16 |
 | F36 | T12 design, Codex 1 | where ack accounting runs was unstated; a transport callback would touch SQLite and D2 off the owner thread | A | Codex | drain events on the forwarder thread, one `queue.ack(seqs)` (D2 in the same transaction) | pending D16 |
 | F37 | T12 design, Codex 1 | correctness could silently depend on the MQTT persistent session | C | Codex | SQLite queue plus stable id is authoritative; session policy chosen and tested | pending D16 |
+| F38 | T12 RED, Codex 1 | `StoredMessage` docstring still called `seq` the dedupe id (stale since T5b) | A | Codex | docstring points to `MessageId` (D13c) | pending T12 RED |
+| F39 | T12 RED, Codex 1 | release_deliveries test never asserted the PUBACK after delivery | B | Codex | asserts PubAck events | pending T12 RED |
+| F40 | T12 RED, Codex 1 | release_deliveries count boundaries 0 / exact / over untested | B | Codex | parametrized 0-4 over 3 | pending T12 RED |
+| F41 | T12 RED, Codex 1 | mutant: stale held PUBACKs do not consume the release count | B | Codex | dedicated test | pending T12 RED |
+| F42 | T12 RED, Codex 1 | mutant: reboot keeps traffic held on the wire | B | Codex | dedicated test | pending T12 RED |
+| F43 | T12 RED, Codex 1 | no-sleep poll test blind to Condition.wait / Event.wait | B | Codex | patches sleep, waits, Thread.start, Queue.get, select | pending T12 RED |
+| F44 | T12 RED, Codex 1 | 28 of 34 RED tests failed in the shared connect() fixture, not the targeted step | B | Codex | helper called in the test body | pending T12 RED |
+| F45 | T12 RED, Codex 1 | no scriptable out-of-order PUBACKs | C | Codex | `release_puback(message_id)` | pending T12 RED |
+| F46 | T12 RED, Codex 1 | no partial mid-batch delivery then cut | C | Codex | dedicated test | pending T12 RED |
+| F47 | T12 RED, Codex 1 | no cut after the ack is polled but before queue.ack | C | Codex | port-level test; T14 resends | pending T12 RED |
+| F48 | T12 RED, Codex 1 | connect() missing from the port; reconnect owner undecided | E | Codex | D16(j), connect-failure tests | pending T12 RED |
+| F49 | T12 RED, Codex 1 | poll docstring: stale-PubAck rule imprecise | D | Codex | "never after a newer LinkUp" | pending T12 RED |
+| F50 | T12 RED, Codex 1 | port docstring invented topic derivation from device_id | D | Codex | marked undecided, T18 | pending T12 RED |
+| F51 | T12 RED, Codex 1 | fake docstring: generation kept on reboot vs real adapter reset | D | Codex | D16(k): reset to 0 | pending T12 RED |
+| F52 | T12 RED, Codex 1 | volume test claimed to prove non-quadratic behavior | D | Codex | "not a performance claim" | pending T12 RED |
 
 Totals (31 findings; F22 counts in A and C, F29 in F and G, F26 was a design
 choice with no category): A 5, B 9, C 5, D 8, E 1, F 2, G 2.
@@ -72,6 +87,12 @@ By finder: Codex 23 (2 of them rejected), parent 7, writer 1.
 T12 design (F32-F37, 6 findings): A 2, C 4, all by Codex on one pass. The
 parent had written every one of these questions into the Codex prompt and had
 not answered them in its own proposal before presenting it (root cause 7).
+
+T12 RED (F38-F52, 15 findings, one Codex pass, first task under process
+changes 1-7): A 1, B 6, C 3, D 4, E 1. The writer had answered the sweep,
+the checklist and mutant naming all PASS; Codex still found 15. The fix
+round was not re-reviewed by Codex (one-pass trial); the parent re-ran the
+suite and read two of the new tests.
 
 ## Root causes
 
@@ -150,3 +171,4 @@ brackets):
 | T5a (baseline) | 2 | 5 [+1] | 3 | A, B, C, D | GREEN pass 1 said COMMIT; pass 3 found F22 |
 | T5b (baseline) | 3 [+1] | 1 | - | B, C | one pass-1 item (F26) was a design choice |
 | T12 design | 6 | - | - | A, C | design proposal, before process change 7; parent had the questions unanswered |
+| T12 RED | 15 | - | - | A, B, C, D, E | one-pass trial; writer self-review said PASS on every item |
