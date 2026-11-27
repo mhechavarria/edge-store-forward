@@ -96,6 +96,9 @@ Categories:
 | F67 | T13 RED, Mariano | test suite inflated to 78 tests / ~1300 lines: the process asked for one test per checklist cell; "tests are not the goal" | F | Mariano | slimmed to the central use cases plus decision-telling edge cases; process change 10 | 7d2a69b |
 | F68 | T13 GREEN, Codex 1 | `[LinkDown, PubAck]` half of the event-order rule unpinned: "ack every own PubAck" passed all 14 tests | B | Codex | one test; the mutant now dies only on it | 0bb9d69 |
 | F69 | T13 GREEN, parent | `_ack` swallowed every Exception with no signal (D4 asks for one) | C | parent (process change 8) | `ack_failures` counter, asserted in the existing ack-failure test | 0bb9d69 |
+| F70 | T11 RED, Codex 1 | whether `first_delay()` counts as an attempt was undecided; "first_delay calls next_delay" passed all 5 tests | E+B | Codex | D18b: it does not count; folded into the existing first-delay test | pending T11 RED |
+| F71 | T11 RED, Codex 1 | docstring and test said the fleet "does not reconnect at the same instant"; jitter only spreads it | D | Codex | reworded | pending T11 RED |
+| F72 | T11 RED, parent | the parent wrote T11 inline and skipped its own absolute-word grep (process change 5) before Codex | F | parent | grep runs before every Codex pass, inline work included | pending T11 RED |
 
 Totals (31 findings; F22 counts in A and C, F29 in F and G, F26 was a design
 choice with no category): A 5, B 9, C 5, D 8, E 1, F 2, G 2.
@@ -227,3 +230,4 @@ brackets):
 | T13 design | 4 | - | - | A, C, E | the parent caught F58 itself, late; F60 is the inventory it had just written |
 | T13 RED | 4 | - | - | A, B, D | before the slimming; F64 and F67 by parent and Mariano |
 | T13 GREEN | 1 | - | - | B | F69 found by the parent before Codex (process change 8 working) |
+| T11 RED | 2 | - | - | B, D, E | written inline by the parent; F72 = its own skipped grep |

@@ -164,7 +164,7 @@ touches 2+ non-trivial files).
       AWS billable counter optional. (D2, D9)
 - [ ] T10 Publish-rate limiter, default 90/s. NOT cuttable: it is the defense
       against the undocumented PUBACK-after-discard behavior. (D9)
-- [ ] T11 Backoff: exponential + full jitter, injectable RNG and monotonic clock, cap.
+- [ ] T11 Backoff: exponential + full jitter, injectable RNG and monotonic clock, cap. (D18)
 - [x] T12 Transport port and fake broker: PUBACK, dedupe, link cuts. (D1, D16)
       Done 2026-11-27. Route: delegated writer (port, fake, 2 test files).
       Design D16 (a)-(k) decided point by point with Codex first. Commits:
@@ -564,6 +564,27 @@ Decided by Mariano before writing T5. Kept in detail so it can be re-reviewed la
       only grows the set and the selection over-fetch. This bounds
       delete_pending by the window.
 - T13 design conversation CLOSED 2026-11-27: D17 (a)-(i). T13 RED can start.
+
+### T11/T14 design conversation (2026-11-27)
+
+- D18 Backoff (T11) is its own task, before T14 (confirmed by Mariano).
+  (a) A pure domain object, no I/O and no clock: `Backoff(rng, base_s=1.0,
+      cap_s=300.0)`. `next_delay()` returns a FULL-jitter delay, uniform in
+      [0, min(cap, base * 2**attempt)], then counts the attempt; `reset()` after
+      a successful connect starts over. The caller (T14) turns delays into
+      deadlines on the monotonic clock (D8). Parameters are constructor
+      arguments, not Config (same reason as D17c; T16 wires them). The attempt
+      exponent is capped so a long outage never overflows.
+  (b) Jitter on the FIRST connect after start too: `first_delay()` is uniform in
+      [0, base] and does NOT count as a failed attempt (Codex, F70). Why
+      (parent, from the reboot checklist item): after a power cut in the field
+      several robots restart together; with an immediate first attempt they
+      all reconnect at the same instant (thundering herd); jitter spreads
+      them. Cost: up to `base` seconds at boot. T14 contract: `first_delay()`
+      once at start, `next_delay()` after each LinkDown, `reset()` on LinkUp.
+  Rejected: folding T11 into T14 (one commit less, two decisions in one diff);
+  equal or decorrelated jitter (full jitter spreads a synchronized fleet the
+  most and is the simplest to explain; upgrade path in the README).
 
 ## Acceptance criteria
 
