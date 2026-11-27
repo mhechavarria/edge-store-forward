@@ -41,6 +41,7 @@ that implements it lands. Index:
 | D15 | A batch is admitted all or nothing, and a batch holds a single class. |
 | D16 | The transport is a port: non-blocking `publish`, `connect`, and one ordered event stream of PUBACKs and link changes, each stamped with a connection generation. |
 | D17 | The forwarder drains through a scheduler seam, excludes in-flight rows with an over-fetch, deletes on PUBACK in one ack per step, and parks a failed ack instead of resending. |
+| D18 | Reconnect backoff is exponential with full jitter and a cap, and the first connect after start is jittered too. |
 
 ### D1: the delivery boundary is the PUBACK
 
@@ -472,3 +473,32 @@ write and fsync per publish against D6, and useless after a reboot). Rejected:
 returning acked rows to pending after an ack failure (simpler, but it spends SIM
 data on delivered messages). Rejected: the forwarder charging the budget for
 vanished rows (it breaks the atomic accounting of D2).
+
+### D18: reconnect backoff
+
+`Backoff` (`domain/backoff.py`) only answers how long to wait; it has no clock
+and no I/O. The reconnect logic (T14, not built yet) will turn each delay into a
+deadline on the monotonic clock (D8).
+
+- After each failed attempt the delay is drawn uniformly from 0 to a ceiling
+  that doubles from `base_s` up to `cap_s`
+  (`test_ceilings_double_per_failure_up_to_the_cap`). The floor is 0, which is
+  what "full jitter" means (`test_every_delay_is_full_jitter_from_zero`).
+- A successful connect resets it to `base_s`
+  (`test_reset_after_a_successful_connect_starts_again_from_base`).
+- The first connect after start is jittered too, from 0 to `base_s`, and does
+  not count as a failure (`test_the_first_connect_after_start_is_jittered_too`).
+  Several robots restarted together by a power cut would otherwise all
+  reconnect at the same moment; the jitter spreads them, at the cost of up to
+  `base_s` seconds at boot.
+- The ceiling is kept and doubled, not recomputed from the attempt count, so a
+  long outage reaches `cap_s` and stays there without overflowing a float,
+  even with a tiny `base_s`
+  (`test_a_very_long_outage_stays_at_the_cap_without_overflowing`). A zero
+  `base_s`, which would retry in a tight loop, is rejected
+  (`test_a_zero_base_or_a_cap_below_base_is_rejected`).
+
+Rejected: folding the backoff into the reconnect task (two decisions in one
+change). Rejected: equal or decorrelated jitter. Full jitter spreads a
+synchronized fleet the most and is the simplest to explain; the others are an
+upgrade path if reconnect latency matters more than spread.

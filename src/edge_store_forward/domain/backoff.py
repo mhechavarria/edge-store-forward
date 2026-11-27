@@ -15,7 +15,6 @@ from __future__ import annotations
 
 from typing import Protocol
 
-_NOT_IMPLEMENTED = "T11 not implemented"
 
 
 class Uniform(Protocol):
@@ -26,21 +25,27 @@ class Uniform(Protocol):
 
 class Backoff:
     def __init__(self, rng: Uniform, base_s: float = 1.0, cap_s: float = 300.0) -> None:
+        if not 0 < base_s <= cap_s:
+            raise ValueError(f"need 0 < base_s <= cap_s, got {base_s}, {cap_s}")
         self._rng = rng
         self._base = base_s
         self._cap = cap_s
-        self._attempt = 0
+        self._ceiling = base_s  # doubles per failure, stops at the cap: never overflows
 
     def first_delay(self) -> float:
         """Delay before the first connect after start: uniform in [0, base] (D18b).
         It does not count as a failed attempt."""
-        raise NotImplementedError(_NOT_IMPLEMENTED)
+        return self._rng.uniform(0.0, self._base)
 
     def next_delay(self) -> float:
         """Delay after a failed attempt: uniform in [0, min(cap, base * 2**n)],
-        where n counts the failures since the last reset (D18a)."""
-        raise NotImplementedError(_NOT_IMPLEMENTED)
+        where n counts the failures since the last reset (D18a). The ceiling is
+        kept, not recomputed from n, so any positive base reaches the cap and
+        a long outage cannot overflow."""
+        ceiling = self._ceiling
+        self._ceiling = min(self._cap, ceiling * 2)
+        return self._rng.uniform(0.0, ceiling)
 
     def reset(self) -> None:
         """After a successful connect: the next failure starts from `base` again."""
-        raise NotImplementedError(_NOT_IMPLEMENTED)
+        self._ceiling = self._base
