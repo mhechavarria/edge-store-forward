@@ -213,8 +213,16 @@ touches 2+ non-trivial files).
       commit: RED 3 (D19 design included), GREEN 2 (docs only).
 - [ ] T15 Disk free-space metric in the report; threshold alerts with hysteresis
       optional. (D5)
-- [ ] T16 Runnable simulator / demo entrypoint with structured logs and an
+- [x] T16 Runnable simulator / demo entrypoint with structured logs and an
       in-memory counters snapshot (no logging framework, no metrics backend).
+      Done 2026-11-28. Route: delegated writer (RED and GREEN), parent fixes
+      inline. Commits: 7da00f9 (RED), 275ea8a (GREEN). 3 tests; trace built
+      by a `RecordingTransport` over the public port plus labeled
+      `scene_action` stimuli. Mutants re-run by the parent: one PUBACK clears
+      both slots (priority test fails), delivery flush only at step end (cut
+      test fails). Codex: pre-GREEN mutant list (process change 13, first
+      use), RED 2 passes (7+4), GREEN 1 coverage pass (5, no blocker).
+      RDD assess after GREEN: medium, under_budget (677 lines from d114ae7).
 - [ ] T17 End-to-end acceptance and failure tests.
 - [ ] T18 Optional real IoT Core adapter (depends on T2 outcome). (D0)
 - [ ] T18b Theory-vs-implementation walkthrough with Mariano before the demo (user
@@ -788,12 +796,9 @@ pre-proposal form) from point 4 on.
 
 ## Next step
 
-T1-T5b and T11-T14 done and pushed (last code 0e3ddb2). Demo Mon 2026-11-30 15:00.
-T16 design CLOSED 2026-11-27 (points 1-5 plus whole-set pass, section "T16
-design conversation"; findings F81-F99; process change 11, the mandatory
-pre-proposal form). Uncommitted on main: README (D18 floor note, D17 run()
-wording, D7 row), forwarder.py docstring, this doc, review-findings.md.
-Next: T16 RED (two scene tests plus the determinism test), then GREEN, under
-the usual gate (one Codex pass plus Mariano, each commit approved). Then T18b
-walkthrough with Mariano (not cuttable). T6 (rewritten with F81-F87) and the
-rest as time allows; T18 never before T10.
+T1-T5b, T11-T14 and T16 done and pushed (last code 275ea8a). Demo Mon
+2026-11-30 15:00. Run: `PYTHONPATH=src python3 -m edge_store_forward.demo cut|priority`.
+Next: T18b theory-vs-implementation walkthrough with Mariano (not cuttable).
+T18 real IoT Core adapter cut-off Sun 2026-11-29 12:00 and never before T10.
+T6 (rewritten with F81-F87) and the rest as time allows. Process change 13:
+Codex lists mutants before each RED/GREEN.
