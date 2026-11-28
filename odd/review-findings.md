@@ -142,6 +142,13 @@ Categories:
 | F114 | T16 RED, Codex 2 (coverage) | priority scene could omit device-side `publish` events and pass | B | Codex | assert the alert is published before the third log | - |
 | F115 | T16 RED, Codex 2 (coverage) | `boottime_ns` not tied to the simulated source (T16 point 5) | B | Codex | assert it advances by exactly the simulated seconds | - |
 | F116 | T16 RED, Codex 2 (coverage) | design doc point 1 still said "dedupe absorbs it" (D16h) | D | Codex | consumer named as the absorber | - |
+| F117 | T16 GREEN, parent diff read | trace order was step-granular: deliveries caused by a publish were appended after all publishes of the step (Codex pre-GREEN mutant 4, present) | B | parent | transport flushes observers after each delegated call; Codex then asked for a regression assertion (F119) | - |
+| F118 | T16 GREEN, parent diff read | wire controls (hold, release, cut) were invisible in the trace, so a reader could not see why messages 2 and 3 never arrived | E | parent | `scene_action` events, labeled as operator stimulus | - |
+| F119 | T16 GREEN, Codex 1 (coverage) | F117's fix had no test: flushing only at the end of `step()` still passed | B | Codex | cut test asserts publish/delivery alternation on generation 2; mutant re-run by the parent: fails as expected | - |
+| F120 | T16 GREEN, Codex 1 (coverage) | injected `broker` accepted a used one: trace and counters/consumer view would disagree | E | Codex | `run_scene` refuses a used broker (public getters); Codex's "mutant 14" framing rejected: the injection port was a decided design, not a domain hook | - |
+| F121 | T16 GREEN, Codex 1 (coverage) | "queue_epoch is the only value that differs" false with a reused workdir (DB reopened, seqs advance) | D+E | Codex | `run_scene` refuses a workdir that already holds the DB; claim reworded | - |
+| F122 | T16 GREEN, Codex 1 (coverage) | determinism docstring claimed it catches a wrong clock injection; it pins only the class | D | Codex | docstring narrowed: injection is checked by reading | - |
+| F123 | T16 GREEN, Codex 1 (coverage) | five docstring nits: "built from observation" (stimuli too), "every delegated call" (not when it raises), "one slot free" (freed on the next step), `scene_action` missing from the event list, seed "not chosen" (not provable) | D | Codex | all reworded | - |
 | F112 | T16 RED, Codex 1 | parent claimed the "within a year of now" check constrains the simulated wall-clock base; it only sees numbers that reach the trace | F | Codex | kept as a leak guard; base pinned directly | - |
 
 Totals (31 findings; F22 counts in A and C, F29 in F and G, F26 was a design
@@ -318,3 +325,4 @@ brackets):
 | T16 whole set | 6 | - | - | B, D, E, F | no blocker; the parent's pass found the near-0 draw and next-free-slot itself, Codex sharpened both; F95 is a pre-T16 README line |
 | T16 docs commit | 5 | - | - | A, D, F | FIX-FIRST; checking one of them exposed F100, a parent error from point 4 |
 | T16 RED | 7 | 4 | - | A, B, D, F | COMMIT after fixes; 2 blockers; B five times with its item in place, led to process change 13; parent saw F106 before Codex. Pass 2 = first coverage pass (process change 13): all 6 fixes confirmed, 4 should-fix, no blocker |
+| T16 GREEN | 5 (+2 parent) | - | - | B, D, E | first GREEN after a pre-GREEN mutant list (process change 13): no blocker; of Codex's 14 mutants, 13 avoided, 1 (injection hook) reframed; the parent found F117/F118 before Codex, Codex added a test for F117 |

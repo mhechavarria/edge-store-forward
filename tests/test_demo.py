@@ -1,19 +1,17 @@
-"""T16: the demo scenes, tested through their structured trace (RED stage).
+"""T16: the demo scenes, tested through their structured trace.
 
 Three tests, one per central use case (process change 10): the cut scene, the
-priority scene, determinism. All are strict xfail until the scenes exist; the
-`raises` clause keeps a typo or a wrong signature from passing as RED.
+priority scene, determinism.
 """
 
 import json
+import os
 import tempfile
 import time
 
-import pytest
+from edge_store_forward.adapters.fake_broker import FakeBroker
+from edge_store_forward.demo import BOOT_ID, DB_FILENAME, WALL_BASE, SimulatedClock, main, run_scene
 
-from edge_store_forward.demo import BOOT_ID, WALL_BASE, SimulatedClock, run_scene
-
-RED = pytest.mark.xfail(strict=True, raises=NotImplementedError, reason="T16 RED")
 YEAR = 365 * 24 * 3600
 
 
@@ -32,7 +30,6 @@ def _generations_per_id(events):
     return per_id
 
 
-@RED
 def test_cut_resends_the_same_ids_and_the_consumer_sees_each_once(tmp_path):
     """The broker records the duplicate and the idempotent consumer absorbs it.
 
@@ -42,8 +39,17 @@ def test_cut_resends_the_same_ids_and_the_consumer_sees_each_once(tmp_path):
     resends 2 and 3 but not 1 (position: first versus the rest); a scene that
     delivers all three before the cut (precondition not built: the delivery
     counts, 4 with 1 duplicate, and messages 2 and 3 delivered only after the
-    cut prove the split)."""
-    result = run_scene("cut", str(tmp_path))
+    cut prove the split); a trace that is fabricated or reordered instead of
+    observed (it must equal an injected broker's own `deliveries`, one by
+    one); a scene that deletes the caller's workdir (the database file must
+    still be there)."""
+    broker = FakeBroker()
+    result = run_scene("cut", str(tmp_path), broker=broker)
+    # The trace agrees, one delivery at a time, with an observer the demo does not control.
+    assert [(_key(e["message_id"]), e["generation"]) for e in _of(result, "delivery")] == [
+        ((d.message_id.device_id, d.message_id.queue_epoch, d.message_id.seq), d.generation)
+        for d in broker.deliveries
+    ]
     epoch = result.counters["persistent_queue"]["queue_epoch"]
     delivered = _generations_per_id(_of(result, "delivery"))
     published = _generations_per_id(_of(result, "publish"))
@@ -57,13 +63,18 @@ def test_cut_resends_the_same_ids_and_the_consumer_sees_each_once(tmp_path):
     assert published == {first: [before, after], second: [before, after], third: [before, after]}
     # Broker side: message 1 arrived before the cut; 2 and 3 were lost on the wire.
     assert delivered[second] == [after] and delivered[third] == [after]
+    # Real order on generation 2: each delivery right after the publish that caused it.
+    resend = [(e["event"], e["message_id"]["seq"]) for e in result.trace
+              if e["event"] in ("publish", "delivery") and e["generation"] == after]
+    assert resend == [(kind, k[2]) for k in (first, second, third) for kind in ("publish", "delivery")]
     assert [_key(m) for m in result.consumer_view] == [first, second, third]
     observed = result.counters["fake_broker_observation"]
     assert (observed["deliveries"], observed["unique_ids"]) == (4, 3)
     assert observed["duplicate_deliveries"] == 1
+    # The caller's workdir is not deleted and holds the database.
+    assert os.path.exists(os.path.join(str(tmp_path), DB_FILENAME))
 
 
-@RED
 def test_alert_takes_the_next_free_slot_ahead_of_queued_logs(tmp_path):
     """Strict priority only (not every-N); the alert uses the next free slot.
 
@@ -119,8 +130,7 @@ def _numbers(value):
         yield value
 
 
-@RED
-def test_each_scene_reproduces_exactly_apart_from_the_queue_epoch(tmp_path):
+def test_each_scene_reproduces_exactly_apart_from_the_queue_epoch(tmp_path, capsys):
     """Same trace, consumer view and counters on every run once every
     queue_epoch occurrence is masked.
 
@@ -129,9 +139,12 @@ def test_each_scene_reproduces_exactly_apart_from_the_queue_epoch(tmp_path):
     off (exact counts: priority 1, cut 2: first_delay at start(), next_delay
     on LinkDown, each emitted from one recorded call, in order); a simulated
     clock that returns another boot id, a different wall base or an unsynced
-    flag (lifecycle: pinned directly at the top of the test). The "no number within a year of
+    flag (lifecycle: the clock class is pinned directly at the top of the
+    test; that run_scene injects it into the queue is checked by reading, not
+    here). The "no number within a year of
     time.time()" check is only a leak guard against a real timestamp; it does
-    not prove determinism."""
+    not prove determinism. The CLI output is compared with the serialized
+    scene result (a `main` that prints another run or another format)."""
     clock = SimulatedClock()
     boot_start = clock.boottime_ns()
     clock.advance(5.0)
@@ -166,3 +179,15 @@ def test_each_scene_reproduces_exactly_apart_from_the_queue_epoch(tmp_path):
             for r in runs
         ]
         assert masked[0] == masked[1]
+        # The CLI prints one JSON line per trace event, then the counters line.
+        run = run_scene(scene, str(tmp_path / scene))
+        capsys.readouterr()
+        assert main([scene]) == 0
+        printed = capsys.readouterr().out
+        epoch = json.loads(printed.splitlines()[-1])["counters"]["persistent_queue"]["queue_epoch"]
+        lines = [json.dumps(e, sort_keys=True) for e in run.trace]
+        lines.append(json.dumps({"counters": run.counters}, sort_keys=True))
+        expected = "\n".join(lines) + "\n"
+        assert printed.replace(epoch, "<epoch>") == expected.replace(
+            run.counters["persistent_queue"]["queue_epoch"], "<epoch>"
+        )
