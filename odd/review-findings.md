@@ -132,6 +132,17 @@ Categories:
 | F103 | T16 docs commit, Codex 1 | acceptance criterion said mid-batch while point 1 said in flight | A | Codex | consistent again after the revert | - |
 | F104 | T16 docs commit, Codex 1 | point 3 said `step_failures` is in the snapshot; point 4 said not shown | A | Codex | labeled once T6 builds it | - |
 | F105 | T16 docs commit, Codex 1 | F82 categorized C; a zero draw is a missing design case | F | Codex | E+F | - |
+| F106 | T16 RED, Codex 1 (parent saw it first) | cut test observes only broker deliveries: a scene that publishes only message 1 before the cut still passes, so "the device resends all three" is unproven | B | parent + Codex | device-side `publish` event; all 3 full ids published on both generations | - |
+| F107 | T16 RED, Codex 1 | priority test does not assert its own setup: a scene that enqueues the third log after the alert, with FIFO, passes | B | Codex | assert 3 log enqueues before the first fill and exactly 2 deliveries before the alert enqueue | - |
+| F108 | T16 RED, Codex 1 | priority test counts PUBACK releases (stimulus), not freed slots (effect): a forwarder that clears both in-flight rows on one PUBACK passes; parent had judged the test fine on two mutants of its own | B+F | Codex | a second release between the alert and the third log; one `puback_released` per id | - |
+| F109 | T16 RED, Codex 1 | determinism test compares only `trace`; its docstring claims it catches a real boot id, which is constant across runs and so invisible to an A == B comparison | B+D | Codex | compare trace, consumer view and counters; pin the boot id and wall-time base directly | - |
+| F110 | T16 RED, Codex 1 | `assert draws` (existence) instead of the exact count: a scene logging one of two draws, or drawing again to log, passes | B | Codex | exact counts, priority 1 and cut 2 (`first_delay` + `next_delay` on `LinkDown`) | - |
+| F111 | T16 RED, Codex 1 | stub and test say "the broker's dedupe absorbs"; the fake does not dedupe (D16h), the idempotent consumer view does | A+D | Codex | "the broker records the duplicate; the consumer absorbs it" | - |
+| F113 | T16 RED, Codex 2 (coverage) | second `puback_released` id unchecked; the parent had advised against pinning it as "the forwarder's business", but `release_pubacks` is FIFO in publish order, so it is deterministic (log 2) | B+F | Codex | assert the release between alert and third log names log 2 | - |
+| F114 | T16 RED, Codex 2 (coverage) | priority scene could omit device-side `publish` events and pass | B | Codex | assert the alert is published before the third log | - |
+| F115 | T16 RED, Codex 2 (coverage) | `boottime_ns` not tied to the simulated source (T16 point 5) | B | Codex | assert it advances by exactly the simulated seconds | - |
+| F116 | T16 RED, Codex 2 (coverage) | design doc point 1 still said "dedupe absorbs it" (D16h) | D | Codex | consumer named as the absorber | - |
+| F112 | T16 RED, Codex 1 | parent claimed the "within a year of now" check constrains the simulated wall-clock base; it only sees numbers that reach the trace | F | Codex | kept as a leak guard; base pinned directly | - |
 
 Totals (31 findings; F22 counts in A and C, F29 in F and G, F26 was a design
 choice with no category): A 5, B 9, C 5, D 8, E 1, F 2, G 2.
@@ -257,6 +268,20 @@ not a verdict.
    "it cannot Y") is checked against the whole surface (the full API, every
    caller), never against the lines that support it. "Verified" is said only
    of the parts actually read.
+13. **The adversary lists the mutants first** (Mariano, 2026-11-28, F106-F112).
+   Category B recurred in T16 RED with its checklist item already in place:
+   the author (writer or parent) draws mutants from what it built, so it
+   misses the ones outside its own picture, including mutants of a scene
+   script, which is code under test too. Adding checklist items does not fix
+   an author bias. From T16 GREEN on: before a RED (or before GREEN when the
+   RED is fixed), one read-only Codex pass gets only the closed design and the
+   interface and answers "which wrong implementations, of the system AND of
+   any scenario script, pass the obvious tests?". The writer kills that list;
+   each test cites the mutants it kills. The post-write Codex pass then checks
+   coverage of the list instead of discovering it. The parent's diff read is
+   a written table, one row per test, one cell per mutant category (including
+   "scenario does not build its precondition" and "stimulus asserted instead
+   of effect"), each cell a concrete mutant or N-A with a reason.
 
 Codex stays (2 passes by default). The goal is to move it from finding to
 confirming. Trial from T12 on (Mariano, 2026-11-27): one Codex pass per
@@ -292,3 +317,4 @@ brackets):
 | T16 design point 4 | 6 | - | - | A, C, D, E, F | first point with the form: no blocker (point 3 had one); the form caught the epoch, missed the second clock (F93); F90 is point 1, decided before the form |
 | T16 whole set | 6 | - | - | B, D, E, F | no blocker; the parent's pass found the near-0 draw and next-free-slot itself, Codex sharpened both; F95 is a pre-T16 README line |
 | T16 docs commit | 5 | - | - | A, D, F | FIX-FIRST; checking one of them exposed F100, a parent error from point 4 |
+| T16 RED | 7 | 4 | - | A, B, D, F | COMMIT after fixes; 2 blockers; B five times with its item in place, led to process change 13; parent saw F106 before Codex. Pass 2 = first coverage pass (process change 13): all 6 fixes confirmed, 4 should-fix, no blocker |

@@ -657,7 +657,8 @@ pre-proposal form) from point 4 on.
   cut, messages 2 and 3 are lost on the wire (`hold_deliveries`,
   `release_deliveries(1)`, `cut`; no fake-broker change). The device cannot
   tell them apart, none had a PUBACK, so it resends all three with the same
-  ids: the broker sees message 1 twice (dedupe absorbs it) and 2 and 3 once.
+  ids: the broker sees message 1 twice (it records the duplicate; the
+  idempotent consumer absorbs it, D16h) and 2 and 3 once.
   That is why at-least-once needs dedupe (D1). (b) an alert overtaking logs
   with a loaded queue. More scenes may be added later. [Amended at point 4
   to "batch in flight" on a wrong premise (F90, F100): the parent said
