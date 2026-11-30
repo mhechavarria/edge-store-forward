@@ -176,6 +176,8 @@ touches 2+ non-trivial files).
       keep the row, resend the same id, a duplicate is possible and a loss is
       not (F86).
 - [ ] T7 Scheduler: strict priority plus the every-N starvation rule. (D7)
+      F125: the counter advances on an actual report publish, not on selection;
+      `next_batch` stays retry-stable (D17).
 - [ ] T8 Byte token bucket on an injectable monotonic clock. (D2, D8)
 - [ ] T9 Persistent billing-period budget, alert reserve, atomic ack accounting;
       AWS billable counter optional. (D2, D9)
@@ -226,10 +228,10 @@ touches 2+ non-trivial files).
 - [ ] T17 End-to-end acceptance and failure tests.
 - [ ] T18 Optional real IoT Core adapter (depends on T2 outcome). (D0)
 - [ ] T18b Theory-vs-implementation walkthrough with Mariano before the demo (user
-      request 2026-11-26): every decision D0-D10, the code that implements it, the
+      request 2026-11-26): every decision D0-D19, the code that implements it, the
       test that proves it, and any drift between the two. Not cuttable.
 - [ ] T19 README final pass (every decision with its rejected alternative) and a
-      rehearsed demo script.
+      rehearsed demo script. Includes F124: why MQTT over HTTPS, why QoS 1.
 - [ ] T20 Optional TUI adapter over the simulator (never in domain or acceptance
       scope). Still to be discussed.
 
