@@ -232,6 +232,7 @@ touches 2+ non-trivial files).
       test that proves it, and any drift between the two. Not cuttable.
 - [ ] T19 README final pass (every decision with its rejected alternative) and a
       rehearsed demo script. Includes F124: why MQTT over HTTPS, why QoS 1.
+      Includes F126: why SQLite, and stream manager (D20).
 - [ ] T20 Optional TUI adapter over the simulator (never in domain or acceptance
       scope). Still to be discussed.
 
@@ -746,6 +747,41 @@ pre-proposal form) from point 4 on.
     domain. One simulated object implements both clock ports.
   - Out of T16 (gold-plating for Monday): T6 containment, T7 every-N, the
     TUI, a run-forever mode, more scenes.
+
+## T18b walkthrough (2026-11-30)
+
+- D20 SQLite as the on-device queue store (recorded 2026-11-30, F126: it was a
+  premise from the 2026-11-24 scope, never a decision with alternatives).
+  Needs it serves: one atomic commit across admission, eviction, usage (D12)
+  and loss counters (D13); durability through power loss (WAL +
+  synchronous=FULL, D6); selection by class then seq (index on (class, seq));
+  out-of-order deletes, since PUBACKs arrive in any order (D16, D17). SQLite
+  gives all four out of the box, ships in the Python stdlib (no native
+  dependency on the Jetson) and is one file.
+  Rejected: flat files or an append-only log (fits one FIFO; priorities and
+  mid-queue deletes mean re-implementing transactions, fsync ordering,
+  compaction and indexes); an embedded KV store such as LevelDB, RocksDB or
+  LMDB (a native dependency, and the priority index and atomic counters are
+  hand-built); a broker on the device such as Mosquitto with persistence (that
+  persists the MQTT session, not per-class policy).
+  AWS IoT Greengrass stream manager, verified 2026-11-30 against
+  docs.aws.amazon.com/greengrass/v2/developerguide/ (manage-data-streams,
+  work-with-streams, stream-manager-component): overflow is per stream
+  (`StrategyOnFull`: `RejectNewData` or `OverwriteOldestData`, `max_size`
+  default 256 MB); streams have an export priority, but no per-message
+  priority and no reserve shared across streams is documented; persistence is
+  File or Memory with `flush_on_write` default false, and the pages state no
+  fsync or power-loss guarantee; documented export destinations are Kinesis
+  Data Streams, IoT SiteWise and S3 (IoT Analytics discontinued, HTTP for
+  testing only), not MQTT to IoT Core topics; it runs as a Greengrass
+  component and needs the Stream Manager SDK and about 70 MB RAM. Why not
+  here: our contract is per class (alert reserve, reports rejected, logs
+  evicted and counted, SIM budget) and the path is MQTT to IoT Core. When yes:
+  the fleet already runs Greengrass, the data goes to Kinesis, SiteWise or S3,
+  and a per-stream size plus reject-or-overwrite policy is enough.
+  Costs accepted: a single writer (fine, one forwarder thread owns SQLite,
+  D16); a fsync per commit (batches, D6); the file does not shrink (no VACUUM,
+  D4); a disk filled by others (D4, T6).
 
 ## Acceptance criteria
 
